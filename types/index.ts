@@ -3,13 +3,21 @@ export type ExclusionReason =
   | "income_credit"
   | "transfer"
   | "user_excluded"
+  | "reimbursable"
+  | "card_payment"
   | null;
+
+export type TransactionSource = "csv" | "plaid" | "manual";
 
 export interface Transaction {
   id: string;
   /** ISO date string YYYY-MM-DD */
   date: string;
-  /** Positive magnitude for spending that counts; sign per row type */
+  /**
+   * Positive magnitude for spending that counts. A negative amount is a refund
+   * that reduces the category (net refund). Excluded credits stay positive with
+   * `countsTowardSpending: false`.
+   */
   amount: number;
   description: string;
   categoryId: string | null;
@@ -25,6 +33,25 @@ export interface Transaction {
    * `countsTowardSpending` is true; counted amount is `amount` minus this (min 0).
    */
   splitExcludedAmount?: number;
+  /** Stable id from an external source (Plaid transaction id, prefixed). */
+  externalId?: string;
+  source?: TransactionSource;
+  /** Posted-pending bank row. Excluded from totals until it posts. */
+  pending?: boolean;
+  /** Bot was unsure; Sean reviews these (Venmo, Zelle, ATM, …). */
+  needsReview?: boolean;
+  /**
+   * Set when the user edits category, notes, exclusion, or split.
+   * A later ingest must not overwrite those fields.
+   */
+  userEdited?: boolean;
+  /** Whole charge is a receivable (or the excluded portion is, when split). */
+  reimbursable?: boolean;
+  /** Human account label, e.g. "Chase 5515". Shown as the row source when set. */
+  accountLabel?: string;
+  merchant?: string;
+  /** Issuer category string from the bank or the bot (not an Ignite category id). */
+  issuerCategory?: string;
   createdAt: number;
   updatedAt: number;
 }

@@ -7,7 +7,6 @@ import {
   setDoc,
   deleteDoc,
   writeBatch,
-  Timestamp,
   onSnapshot,
   type Unsubscribe,
 } from "firebase/firestore";
@@ -15,43 +14,10 @@ import { getFirestoreDb } from "@/lib/firebase/client";
 import type { Transaction, Category, ImportRule, BudgetMonth, UserSettings } from "@/types";
 import { getDexie } from "@/lib/db/dexie";
 import { DEFAULT_CATEGORY_SEED, UNCATEGORIZED_ID } from "@/lib/constants";
-
-function txFromDoc(id: string, data: Record<string, unknown>): Transaction {
-  const dateVal = data.date;
-  let dateStr: string;
-  if (dateVal instanceof Timestamp) {
-    dateStr = dateVal.toDate().toISOString().slice(0, 10);
-  } else if (typeof dateVal === "string") {
-    dateStr = dateVal.slice(0, 10);
-  } else {
-    dateStr = new Date().toISOString().slice(0, 10);
-  }
-  return {
-    id,
-    date: dateStr,
-    amount: Number(data.amount ?? 0),
-    description: String(data.description ?? ""),
-    categoryId: (data.categoryId as string | null) ?? null,
-    account: String(data.account ?? ""),
-    countsTowardSpending: Boolean(data.countsTowardSpending ?? true),
-    exclusionReason: (data.exclusionReason as Transaction["exclusionReason"]) ?? null,
-    originalCsvName: data.originalCsvName as string | undefined,
-    dedupeHash: data.dedupeHash as string | undefined,
-    notes:
-      typeof data.notes === "string" && data.notes.length > 0
-        ? data.notes
-        : undefined,
-    ...((): Record<string, unknown> => {
-      const raw = data.splitExcludedAmount;
-      if (raw == null || raw === "") return {};
-      const n = Number(raw);
-      if (Number.isNaN(n) || n <= 0) return {};
-      return { splitExcludedAmount: n };
-    })(),
-    createdAt: Number(data.createdAt ?? Date.now()),
-    updatedAt: Number(data.updatedAt ?? Date.now()),
-  };
-}
+import {
+  transactionToFirestoreData,
+  txFromDoc,
+} from "@/lib/sync/transaction-record";
 
 function catFromDoc(id: string, data: Record<string, unknown>): Category {
   return {
@@ -199,24 +165,7 @@ export async function upsertTransaction(uid: string, t: Transaction): Promise<vo
   const ref = doc(db, "users", uid, "transactions", t.id);
   // IndexedDB first so useLiveQuery updates the UI immediately; then sync to Firestore.
   await dexie.transactions.put(t);
-  await setDoc(ref, {
-    date: t.date,
-    amount: t.amount,
-    description: t.description,
-    categoryId: t.categoryId,
-    account: t.account,
-    countsTowardSpending: t.countsTowardSpending,
-    exclusionReason: t.exclusionReason,
-    originalCsvName: t.originalCsvName ?? null,
-    dedupeHash: t.dedupeHash ?? null,
-    notes: t.notes?.trim() ? t.notes.trim() : null,
-    splitExcludedAmount:
-      t.splitExcludedAmount != null && t.splitExcludedAmount > 0
-        ? t.splitExcludedAmount
-        : null,
-    createdAt: t.createdAt,
-    updatedAt: t.updatedAt,
-  });
+  await setDoc(ref, transactionToFirestoreData(t));
 }
 
 export async function deleteTransaction(uid: string, id: string): Promise<void> {
