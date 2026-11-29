@@ -18,6 +18,7 @@ import {
 } from "firebase/auth";
 import { getFirebaseAuth } from "@/lib/firebase/client";
 import { isFirebaseConfigured } from "@/lib/firebase/config";
+import { isIgnitePreview } from "@/lib/preview/mode";
 
 type AuthContextValue = {
   user: User | null;
@@ -35,6 +36,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    if (isIgnitePreview()) {
+      setUser({ uid: "preview", email: "preview@ignite.local" } as User);
+      setLoading(false);
+      return;
+    }
     if (!isFirebaseConfigured()) {
       setLoading(false);
       return;

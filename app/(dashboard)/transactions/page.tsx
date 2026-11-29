@@ -10,6 +10,11 @@ import {
   useState,
 } from "react";
 import { useSearchParams } from "next/navigation";
+import Link from "next/link";
+import { drillBounds, parseTransactionDrill } from "@/lib/analytics/drill";
+import { formatMoney } from "@/lib/analytics/format";
+import { monthParts } from "@/lib/analytics/months";
+import { Eyebrow, PageTitle } from "@/components/ledger/chrome";
 import { useAuth } from "@/components/providers/auth-provider";
 import {
   useTransactions,
@@ -212,6 +217,7 @@ function TransactionFlags({ t }: { t: Transaction }) {
   if (t.exclusionReason === "transfer") flags.push("Transfer");
   if (t.exclusionReason === "investment") flags.push("Investment");
   if (t.exclusionReason === "user_excluded") flags.push("Excluded");
+  if (t.oneOff) flags.push("One-off");
   if (!flags.length) return null;
   return (
     <span className="mt-1 flex flex-wrap gap-1">
@@ -308,16 +314,19 @@ function TransactionNotesDialog({
   transactions: Transaction[] | undefined;
 }) {
   const [draft, setDraft] = useState("");
+  const [oneOff, setOneOff] = useState(false);
   const [saving, setSaving] = useState(false);
   const open = tx !== null;
 
   useEffect(() => {
     if (!tx) {
       setDraft("");
+      setOneOff(false);
       return;
     }
     setDraft(tx.notes ?? "");
-  }, [tx?.id]);
+    setOneOff(tx.oneOff === true);
+  }, [tx]);
 
   async function handleSave() {
     if (!userUid || !tx) return;
@@ -327,7 +336,7 @@ function TransactionNotesDialog({
     try {
       await upsertTransaction(
         userUid,
-        withUserEdit(latest, { notes: trimmed || undefined })
+        withUserEdit(latest, { notes: trimmed || undefined, oneOff })
       );
       toast.success("Saved");
       onClose();
@@ -414,6 +423,23 @@ function TransactionNotesDialog({
                 </p>
               </div>
             </div>
+            <label className="flex items-start gap-3 rounded-xl border border-border bg-muted/40 px-3 py-2.5">
+              <input
+                type="checkbox"
+                className="mt-0.5 size-4 accent-[#D63E0F]"
+                checked={oneOff}
+                disabled={saving}
+                onChange={(event) => setOneOff(event.target.checked)}
+              />
+              <span>
+                <span className="block text-sm font-semibold">One-off life event</span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">
+                  Left out of typical spending and comparisons. This is a user
+                  edit, so a later ingest will not overwrite it. The amount
+                  alone never sets this.
+                </span>
+              </span>
+            </label>
             <div className="space-y-2">
               <Label htmlFor="tx-notes">Notes</Label>
               <Textarea
@@ -558,16 +584,31 @@ function TransactionsPageContent() {
   );
   const tableColSpan = 1 + countVisibleTransactionColumns(txColumns);
 
+  const initialDrill = parseTransactionDrill(searchParams);
+  const initialBounds = drillBounds(initialDrill);
+
   const [search, setSearch] = useState("");
   const [filterSpend, setFilterSpend] = useState<"all" | "spending" | "excluded">(
-    "spending"
+    initialDrill.needsReview || initialDrill.spend === "all"
+      ? "all"
+      : initialDrill.spend === "excluded"
+        ? "excluded"
+        : "spending"
   );
-  const [filterNeedsReview, setFilterNeedsReview] = useState(false);
+  const [filterNeedsReview, setFilterNeedsReview] = useState(
+    initialDrill.needsReview
+  );
+  const [filterMerchant, setFilterMerchant] = useState(initialDrill.merchant ?? "");
+  const [filterOneOff, setFilterOneOff] = useState(initialDrill.oneOff);
   const [sortKey, setSortKey] = useState<SortKey>("date");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [filterCategoryId, setFilterCategoryId] = useState<string>("all");
-  const [filterDateFrom, setFilterDateFrom] = useState("");
-  const [filterDateTo, setFilterDateTo] = useState("");
+  const [filterDateFrom, setFilterDateFrom] = useState(
+    initialBounds && initialBounds.from !== "0000-01-01" ? initialBounds.from : ""
+  );
+  const [filterDateTo, setFilterDateTo] = useState(
+    initialBounds && initialBounds.to !== "9999-12-31" ? initialBounds.to : ""
+  );
   const [filterAmountMin, setFilterAmountMin] = useState("");
   const [filterAmountMax, setFilterAmountMax] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -653,20 +694,47 @@ function TransactionsPageContent() {
     []
   );
 
+  const drillKey = searchParams.toString();
   useEffect(() => {
+    const drill = parseTransactionDrill(searchParams);
+    const bounds = drillBounds(drill);
+    const hasDates = Boolean(drill.month || drill.from || drill.to);
+    setFilterDateFrom(
+      hasDates && bounds && bounds.from !== "0000-01-01" ? bounds.from : ""
+    );
+    setFilterDateTo(
+      hasDates && bounds && bounds.to !== "9999-12-31" ? bounds.to : ""
+    );
+    setFilterMerchant(drill.merchant ?? "");
+    setFilterNeedsReview(drill.needsReview);
+    setFilterOneOff(drill.oneOff);
+    if (drill.spend) setFilterSpend(drill.spend);
+    else if (drill.needsReview) setFilterSpend("all");
+
     const raw = searchParams.get("category");
-    if (raw == null || raw === "") return;
-    const v = raw.trim();
-    if (v === "all") {
+    if (raw == null || raw.trim() === "") {
       setFilterCategoryId("all");
       return;
     }
-    if (v === "none") {
-      setFilterCategoryId("none");
+    const v = raw.trim();
+    if (v === "all" || v === "none") {
+      setFilterCategoryId(v);
       return;
     }
-    setFilterCategoryId(v);
-  }, [searchParams]);
+    const byId = categories?.find((category) => category.id === v);
+    if (byId) {
+      setFilterCategoryId(byId.id);
+      return;
+    }
+    const byName = categories?.find(
+      (category) => category.name.toLowerCase() === v.toLowerCase()
+    );
+    if (byName) {
+      setFilterCategoryId(byName.id);
+      return;
+    }
+    if (categories) setFilterCategoryId(v);
+  }, [drillKey, categories, searchParams]);
 
   const catMap = useMemo(
     () => new Map(categories?.map((c) => [c.id, c]) ?? []),
@@ -705,10 +773,17 @@ function TransactionsPageContent() {
         if (filterSpend === "spending" && !transactionCountsInTotals(t)) return false;
         if (filterSpend === "excluded" && transactionCountsInTotals(t)) return false;
         if (filterNeedsReview && !t.needsReview) return false;
+        if (filterOneOff && t.oneOff !== true) return false;
+      }
+      if (filterMerchant.trim()) {
+        const q = filterMerchant.trim().toLowerCase();
+        const hay = `${t.merchant ?? ""} ${t.description}`.toLowerCase();
+        if (!hay.includes(q)) return false;
       }
       if (search.trim()) {
         const q = search.toLowerCase();
-        if (!t.description.toLowerCase().includes(q)) return false;
+        const hay = `${t.description} ${t.merchant ?? ""} ${t.notes ?? ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
       }
       if (filterDateFrom && t.date < filterDateFrom) return false;
       if (filterDateTo && t.date > filterDateTo) return false;
@@ -744,6 +819,8 @@ function TransactionsPageContent() {
     search,
     filterSpend,
     filterNeedsReview,
+    filterOneOff,
+    filterMerchant,
     filterCategoryId,
     filterDateFrom,
     filterDateTo,
@@ -776,13 +853,15 @@ function TransactionsPageContent() {
 
   const listScrollResetKey = useMemo(
     () =>
-      `${sortKey}\0${sortDir}\0${search}\0${filterSpend}\0${filterNeedsReview}\0${filterCategoryId}\0${filterDateFrom}\0${filterDateTo}\0${filterAmountMin}\0${filterAmountMax}`,
+      `${sortKey}\0${sortDir}\0${search}\0${filterSpend}\0${filterNeedsReview}\0${filterOneOff}\0${filterMerchant}\0${filterCategoryId}\0${filterDateFrom}\0${filterDateTo}\0${filterAmountMin}\0${filterAmountMax}`,
     [
       sortKey,
       sortDir,
       search,
       filterSpend,
       filterNeedsReview,
+      filterOneOff,
+      filterMerchant,
       filterCategoryId,
       filterDateFrom,
       filterDateTo,
@@ -1122,6 +1201,17 @@ function TransactionsPageContent() {
     toast.success("Updated selected rows");
   }
 
+  async function bulkSetOneOff(oneOff: boolean) {
+    if (!user || selected.size === 0) return;
+    for (const id of selected) {
+      const t = transactions?.find((x) => x.id === id);
+      if (!t) continue;
+      await upsertTransaction(user.uid, withUserEdit(t, { oneOff }));
+    }
+    setSelected(new Set());
+    toast.success(oneOff ? "Marked as one-off" : "Cleared one-off");
+  }
+
   function closeSplitDialog() {
     setSplitDialogTx(null);
     setSplitExcludedInput("");
@@ -1199,25 +1289,48 @@ function TransactionsPageContent() {
     filterAmountMin.trim() !== "" ||
     filterAmountMax.trim() !== "";
 
+  const drillActive =
+    filterNeedsReview ||
+    filterOneOff ||
+    filterMerchant.trim() !== "" ||
+    filterCategoryId !== "all" ||
+    Boolean(filterDateFrom) ||
+    Boolean(filterDateTo);
+  const counted = filtered.reduce(
+    (sum, row) => sum + spendingAmountForTransaction(row),
+    0
+  );
+  const titleEmphasis = filterNeedsReview
+    ? "To review"
+    : filterDateFrom && filterDateFrom.slice(0, 7) === filterDateTo.slice(0, 7)
+      ? monthParts(filterDateFrom.slice(0, 7)).name
+      : "All charges";
+
   return (
     <div className="min-w-0 space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-2xl font-semibold">Transactions</h1>
-          <p className="text-muted-foreground text-sm">
-            Search and filter. Use <span className="font-medium">Columns</span>{" "}
-            to show or hide fields (including Source: the import file name).
-            Click a description to add notes. Click column headers to sort.
-            Select rows with checkboxes to set category or exclude in bulk. Use
-            Split on a row when part of the charge was reimbursed (e.g. cash
-            from friends). After you pick a category, use Add rule (shown
-            briefly) to create an import rule; exclude still opens its dialog
-            from the row actions.
+          <Eyebrow>Transactions</Eyebrow>
+          <PageTitle emphasis={titleEmphasis} />
+          <p className="mt-2 text-sm text-[#7A7266]">
+            {filtered.length} row{filtered.length === 1 ? "" : "s"} ·{" "}
+            {formatMoney(counted)} counted toward spending. Click a description
+            to add notes or mark a one-off life event.
           </p>
+          {drillActive ? (
+            <p className="mt-2 text-[13px] text-[#4C453C]">
+              {filterMerchant ? <span>Merchant “{filterMerchant}”. </span> : null}
+              {filterOneOff ? <span>One-off life events. </span> : null}
+              {filterNeedsReview ? <span>Review queue. </span> : null}
+              <Link href="/transactions" className="font-semibold text-[#A82E0A]">
+                Clear filters
+              </Link>
+            </p>
+          ) : null}
         </div>
         <div className="flex w-full min-w-0 flex-wrap gap-2">
           <Input
-            placeholder="Search description…"
+            placeholder="Search merchants or memos"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="min-w-0 flex-1 sm:w-56 sm:flex-none"
@@ -1227,7 +1340,15 @@ function TransactionsPageContent() {
             onValueChange={(v) => setFilterSpend(v as typeof filterSpend)}
           >
             <SelectTrigger className="w-full min-w-[10rem] sm:w-[160px]">
-              <SelectValue />
+              <SelectValue>
+                {(val: string | null) =>
+                  val === "excluded"
+                    ? "Excluded only"
+                    : val === "all"
+                      ? "All"
+                      : "Spending only"
+                }
+              </SelectValue>
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="spending">Spending only</SelectItem>
@@ -1241,10 +1362,18 @@ function TransactionsPageContent() {
             aria-pressed={filterNeedsReview}
             onClick={() => setFilterNeedsReview((on) => !on)}
           >
-            Needs review
+            Review queue
             {transactions?.some((t) => t.needsReview)
               ? ` (${transactions.filter((t) => t.needsReview).length})`
               : ""}
+          </Button>
+          <Button
+            type="button"
+            variant={filterOneOff ? "default" : "outline"}
+            aria-pressed={filterOneOff}
+            onClick={() => setFilterOneOff((on) => !on)}
+          >
+            One-off
           </Button>
           {selected.size > 0 && (
             <>
@@ -1289,6 +1418,20 @@ function TransactionsPageContent() {
               >
                 Exclude {selected.size} from spending
               </Button>
+              <Button
+                variant="secondary"
+                onClick={() => void bulkSetOneOff(true)}
+                disabled={bulkCategoryBusy}
+              >
+                Mark one-off
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={() => void bulkSetOneOff(false)}
+                disabled={bulkCategoryBusy}
+              >
+                Clear one-off
+              </Button>
             </>
           )}
         </div>
@@ -1310,7 +1453,13 @@ function TransactionsPageContent() {
               id="tx-filter-category"
               className="w-full min-w-0 sm:w-[220px]"
             >
-              <SelectValue placeholder="All categories" />
+              <SelectValue placeholder="All categories">
+                {(val: string | null) => {
+                  if (val == null || val === "all") return "All categories";
+                  if (val === "none") return "Uncategorized";
+                  return catMap.get(val)?.name ?? "All categories";
+                }}
+              </SelectValue>
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All categories</SelectItem>

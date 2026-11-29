@@ -44,10 +44,15 @@ export interface Transaction {
   /** Bot was unsure; Sean reviews these (Venmo, Zelle, ATM, …). */
   needsReview?: boolean;
   /**
-   * Set when the user edits category, notes, exclusion, or split.
+   * Set when the user edits category, notes, exclusion, split, or the one-off flag.
    * A later ingest must not overwrite those fields.
    */
   userEdited?: boolean;
+  /**
+   * Explicit life-event flag. Never inferred from the amount. Typical spending
+   * and month comparisons leave these out, and ingest preserves the flag.
+   */
+  oneOff?: boolean;
   /** Who chose `categoryId`: the user, an import rule, the bot, or nobody. */
   categorySource?: CategorySource;
   /** Whole charge is a receivable (or the excluded portion is, when split). */

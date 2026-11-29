@@ -95,6 +95,77 @@ describe("ingest plan", () => {
     expect(second.writes[0]!.id).toBe(first.writes[0]!.id);
   });
 
+  it("keeps an explicit one-off flag across a re-ingest", () => {
+    const id = ingestDocId("plaid", "plaid:buyout");
+    const existing = stored({
+      id,
+      externalId: "plaid:buyout",
+      source: "plaid",
+      categoryId: "dining",
+      userEdited: true,
+      oneOff: true,
+      amount: 10_000,
+      description: "ATLAS MOTORS",
+    });
+    const plan = planIngest(
+      {
+        source: "plaid",
+        dryRun: false,
+        createMissingCategories: false,
+        transactions: [
+          row({
+            externalId: "plaid:buyout",
+            category: "Groceries",
+            amount: 10_000,
+            description: "ATLAS MOTORS",
+            date: "2026-10-16",
+          }),
+        ],
+      },
+      context({ existing: [existing] })
+    );
+    expect(plan.skippedUserEdited).toBe(1);
+    expect(plan.writes[0]!.oneOff).toBe(true);
+    expect(plan.writes[0]!.categoryId).toBe("dining");
+    expect(plan.writes[0]!.userEdited).toBe(true);
+  });
+
+  it("carries a one-off flag from a pending row onto the posted row", () => {
+    const pendingId = ingestDocId("plaid", "plaid:pending-oneoff");
+    const pending = stored({
+      id: pendingId,
+      externalId: "plaid:pending-oneoff",
+      source: "plaid",
+      pending: true,
+      userEdited: true,
+      oneOff: true,
+      categoryId: "uncategorized",
+      amount: 8500,
+      description: "ATLAS MOTORS",
+    });
+    const plan = planIngest(
+      {
+        source: "plaid",
+        dryRun: false,
+        createMissingCategories: false,
+        transactions: [
+          row({
+            externalId: "plaid:posted-oneoff",
+            replacesExternalId: "plaid:pending-oneoff",
+            category: "Groceries",
+            amount: 8500,
+            description: "ATLAS MOTORS",
+            pending: false,
+          }),
+        ],
+      },
+      context({ existing: [pending] })
+    );
+    expect(plan.writes[0]!.oneOff).toBe(true);
+    expect(plan.writes[0]!.userEdited).toBe(true);
+    expect(plan.deleteIds).toEqual([pendingId]);
+  });
+
   it("does not clobber category, notes, exclusion, or split after a user edit", () => {
     const id = ingestDocId("plaid", "plaid:1");
     const existing = stored({

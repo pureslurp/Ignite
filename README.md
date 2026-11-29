@@ -31,7 +31,9 @@ You can check out [the Next.js GitHub repository](https://github.com/vercel/next
 
 ## Ingest API
 
-`POST /api/ingest/transactions` upserts categorized transactions for one Firebase user. `GET /api/ingest/transactions?month=YYYY-MM` returns ids, categories, and spending totals for that month. `GET /api/ingest/config` returns category names, issuer mappings, and import rules.
+`POST /api/ingest/transactions` upserts categorized transactions for one Firebase user. `GET /api/ingest/transactions?month=YYYY-MM` returns each row (id, date, amount, category, spending, description, merchant, account, needsReview, oneOff, categorySource) plus spending totals. `GET /api/ingest/summary?from=YYYY-MM&to=YYYY-MM` returns `byMonth.byCategory`, a merchant rollup, and typical-vs-total spending. Typical spending omits rows with `oneOff: true`. An open month is cut off at today in America/Detroit; `today=YYYY-MM-DD` overrides that date. `GET /api/ingest/config` returns category names, issuer mappings, and import rules.
+
+`oneOff` is an explicit per-transaction flag. Ingest never infers it from the amount. Setting it in the app marks the row `userEdited`, so a later post leaves the flag in place.
 
 Set these in Vercel (Preview and Production). Leave them empty in `.env.example`; do not commit real values.
 

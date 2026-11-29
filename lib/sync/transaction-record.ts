@@ -82,6 +82,11 @@ export function txFromDoc(id: string, data: Record<string, unknown>): Transactio
     ...(data.pending === true ? { pending: true } : {}),
     ...(data.needsReview === true ? { needsReview: true } : {}),
     ...(data.userEdited === true ? { userEdited: true } : {}),
+    ...(data.oneOff === true
+      ? { oneOff: true }
+      : data.oneOff === false
+        ? { oneOff: false }
+        : {}),
     ...(categorySource ? { categorySource } : {}),
     ...(data.reimbursable === true ? { reimbursable: true } : {}),
     ...(readOptionalString(data.accountLabel)
@@ -120,6 +125,7 @@ export function transactionToFirestoreData(t: Transaction): Record<string, unkno
     pending: t.pending === true,
     needsReview: t.needsReview === true,
     userEdited: t.userEdited === true,
+    oneOff: t.oneOff === true ? true : t.oneOff === false ? false : null,
     categorySource: t.categorySource ?? null,
     reimbursable: t.reimbursable === true,
     accountLabel: t.accountLabel ?? null,
