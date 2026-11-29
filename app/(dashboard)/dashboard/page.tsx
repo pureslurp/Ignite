@@ -25,11 +25,14 @@ import { useTransactions, useCategories } from "@/hooks/use-live-data";
 import { format, parseISO } from "date-fns";
 import type { Transaction } from "@/types";
 import { UNCATEGORIZED_ID } from "@/lib/constants";
-import { spendingAmountForTransaction } from "@/lib/spending-amount";
+import {
+  spendingAmountForTransaction,
+  transactionCountsInTotals,
+} from "@/lib/spending-amount";
 import { cn } from "@/lib/utils";
 
 function spendingTransactions(tx: Transaction[] | undefined) {
-  return tx?.filter((t) => t.countsTowardSpending) ?? [];
+  return tx?.filter((t) => transactionCountsInTotals(t)) ?? [];
 }
 
 function sumByCategory(rows: Transaction[]): Map<string, number> {
@@ -436,8 +439,8 @@ export default function DashboardPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Overview</h1>
           <p className="text-muted-foreground">
-            Spending for the selected year — investment and excluded rows are
-            omitted.
+            Spending for the selected year — pending, reimbursable, card-payment,
+            investment, and other excluded rows are omitted.
           </p>
         </div>
         <div className="flex items-center gap-2">

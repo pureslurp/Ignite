@@ -10,7 +10,10 @@ import type {
   BudgetMonth,
   UserSettings,
 } from "@/types";
-import { spendingAmountForTransaction } from "@/lib/spending-amount";
+import {
+  spendingAmountForTransaction,
+  transactionCountsInTotals,
+} from "@/lib/spending-amount";
 
 export function useTransactions() {
   return useLiveQuery(
@@ -52,7 +55,7 @@ export function useSpendingTotals(transactions: Transaction[] | undefined) {
   let total = 0;
   const byCategory: Record<string, number> = {};
   for (const t of transactions) {
-    if (!t.countsTowardSpending) continue;
+    if (!transactionCountsInTotals(t)) continue;
     const amt = spendingAmountForTransaction(t);
     total += amt;
     const k = t.categoryId ?? "none";

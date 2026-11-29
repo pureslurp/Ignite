@@ -3,7 +3,10 @@
 import { useMemo } from "react";
 import { format, subMonths } from "date-fns";
 import { useTransactions, useCategories, useSpendingTotals } from "@/hooks/use-live-data";
-import { spendingAmountForTransaction } from "@/lib/spending-amount";
+import {
+  spendingAmountForTransaction,
+  transactionCountsInTotals,
+} from "@/lib/spending-amount";
 import {
   Table,
   TableBody,
@@ -28,7 +31,7 @@ export default function ReportsPage() {
     const m: Record<string, number> = {};
     if (!transactions) return m;
     for (const t of transactions) {
-      if (!t.countsTowardSpending) continue;
+      if (!transactionCountsInTotals(t)) continue;
       const mo = t.date.slice(0, 7);
       m[mo] = (m[mo] ?? 0) + spendingAmountForTransaction(t);
     }
@@ -44,7 +47,8 @@ export default function ReportsPage() {
       <div>
         <h1 className="text-2xl font-semibold">Reports</h1>
         <p className="text-muted-foreground text-sm">
-          Spending-only rollups (investment rows excluded).
+          Spending-only rollups. Pending, reimbursable, card-payment, and other
+          excluded rows are omitted.
         </p>
       </div>
 

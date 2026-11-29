@@ -105,6 +105,18 @@ export function rowFromMapping(
   if (!details && amount > 0 && isLikelyCardPayoffDescription(description)) {
     spendingAmount = -amount;
   }
+  // Chase card exports have no Details column: purchases are negative and a
+  // positive non-payoff amount is a refund (or other credit), not spend.
+  // Apple Card and some Sheets store purchases as positive and do not use the
+  // Chase "Post Date" + "Transaction Date" layout, so those stay spend.
+  if (
+    !details &&
+    amount > 0 &&
+    isChaseCardStyleRow(raw) &&
+    !isLikelyCardPayoffDescription(description)
+  ) {
+    spendingAmount = -Math.abs(amount);
+  }
 
   const date = parseDateToIso(dateRaw, mapping.dateFormat ?? "us");
   if (!date) return null;
@@ -120,6 +132,29 @@ export function rowFromMapping(
       ? raw[mapping.issuerCategoryCol]?.trim()
       : undefined,
   };
+}
+
+function headerName(raw: Record<string, string>, name: string): string | undefined {
+  const n = name.toLowerCase();
+  return Object.keys(raw).find((k) => k.trim().toLowerCase() === n);
+}
+
+/**
+ * Chase card CSV (Transaction Date, Post Date, Type Sale/Return/…).
+ * Purchases are negative; positive non-payoff amounts are refunds.
+ */
+function isChaseCardStyleRow(raw: Record<string, string>): boolean {
+  if (headerName(raw, "post date") && headerName(raw, "transaction date")) {
+    return true;
+  }
+  const typeKey = headerName(raw, "type");
+  const type = typeKey ? String(raw[typeKey] ?? "").trim().toLowerCase() : "";
+  return (
+    type === "sale" ||
+    type === "return" ||
+    type === "refund" ||
+    type === "adjustment"
+  );
 }
 
 function parseDateToIso(s: string, fmt: "us" | "iso"): string | null {

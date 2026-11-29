@@ -30,6 +30,7 @@ import {
   mergeTransactionTableColumns,
 } from "@/lib/transaction-table-columns";
 import { escapeRegexChars, importRuleMatchesTransaction } from "@/lib/csv/parse";
+import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -95,6 +96,7 @@ import {
   hasActiveSplit,
   spendingAmountForTransaction,
   stripSplitFromTransaction,
+  transactionCountsInTotals,
 } from "@/lib/spending-amount";
 
 type RuleMode = "none" | "exact" | "contains" | "starts_with" | "custom";
@@ -154,6 +156,73 @@ function nextImportRulePriority(rules: ImportRule[] | undefined): number {
 }
 
 type SortKey = "date" | "description" | "category" | "amount";
+
+function withUserEdit(
+  t: Transaction,
+  patch: Partial<Transaction> = {}
+): Transaction {
+  return {
+    ...t,
+    ...patch,
+    userEdited: true,
+    updatedAt: Date.now(),
+  };
+}
+
+/**
+ * Recategorizing clears a previous exclusion (card payment, reimbursable, …)
+ * so the row follows the new category. A non-spending category stays excluded.
+ */
+function categoryAssignment(
+  categoryId: string | null,
+  cat: Category | undefined
+): Pick<
+  Transaction,
+  | "categoryId"
+  | "countsTowardSpending"
+  | "exclusionReason"
+  | "reimbursable"
+  | "needsReview"
+  | "categorySource"
+> {
+  const counts = cat?.countsTowardSpending ?? true;
+  return {
+    categoryId,
+    countsTowardSpending: counts,
+    exclusionReason: counts
+      ? null
+      : cat?.name.trim().toLowerCase() === "transfer"
+        ? "transfer"
+        : "investment",
+    reimbursable: false,
+    needsReview: false,
+    categorySource: "user",
+  };
+}
+
+function TransactionFlags({ t }: { t: Transaction }) {
+  const flags: string[] = [];
+  if (t.pending) flags.push("Pending");
+  if (t.needsReview) flags.push("Needs review");
+  if (t.exclusionReason === "reimbursable" || (t.reimbursable && !t.exclusionReason)) {
+    flags.push("Reimbursable");
+  }
+  if (t.exclusionReason === "card_payment") flags.push("Card payment");
+  if (t.exclusionReason === "income_credit") flags.push("Credit");
+  if (t.exclusionReason === "transfer") flags.push("Transfer");
+  if (t.exclusionReason === "investment") flags.push("Investment");
+  if (t.exclusionReason === "user_excluded") flags.push("Excluded");
+  if (!flags.length) return null;
+  return (
+    <span className="mt-1 flex flex-wrap gap-1">
+      {flags.map((label) => (
+        <Badge key={label} variant="secondary">
+          {label}
+        </Badge>
+      ))}
+    </span>
+  );
+}
 
 function categoryLabel(
   t: Transaction,
@@ -256,11 +325,10 @@ function TransactionNotesDialog({
     const trimmed = draft.trim();
     setSaving(true);
     try {
-      await upsertTransaction(userUid, {
-        ...latest,
-        notes: trimmed || undefined,
-        updatedAt: Date.now(),
-      });
+      await upsertTransaction(
+        userUid,
+        withUserEdit(latest, { notes: trimmed || undefined })
+      );
       toast.success("Saved");
       onClose();
     } finally {
@@ -326,6 +394,7 @@ function TransactionNotesDialog({
               <p className="font-mono text-[13px] leading-relaxed break-words">
                 {tx.description}
               </p>
+              <TransactionFlags t={tx} />
             </div>
             <div className="grid gap-3 text-sm sm:grid-cols-2">
               <div>
@@ -493,6 +562,7 @@ function TransactionsPageContent() {
   const [filterSpend, setFilterSpend] = useState<"all" | "spending" | "excluded">(
     "spending"
   );
+  const [filterNeedsReview, setFilterNeedsReview] = useState(false);
   const [sortKey, setSortKey] = useState<SortKey>("date");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [filterCategoryId, setFilterCategoryId] = useState<string>("all");
@@ -632,8 +702,9 @@ function TransactionsPageContent() {
        * or clears category under Excluded-only — same as category-filter linger below. */
       const linger = lingerRowIds.has(t.id);
       if (!linger) {
-        if (filterSpend === "spending" && !t.countsTowardSpending) return false;
-        if (filterSpend === "excluded" && t.countsTowardSpending) return false;
+        if (filterSpend === "spending" && !transactionCountsInTotals(t)) return false;
+        if (filterSpend === "excluded" && transactionCountsInTotals(t)) return false;
+        if (filterNeedsReview && !t.needsReview) return false;
       }
       if (search.trim()) {
         const q = search.toLowerCase();
@@ -672,6 +743,7 @@ function TransactionsPageContent() {
     transactions,
     search,
     filterSpend,
+    filterNeedsReview,
     filterCategoryId,
     filterDateFrom,
     filterDateTo,
@@ -704,12 +776,13 @@ function TransactionsPageContent() {
 
   const listScrollResetKey = useMemo(
     () =>
-      `${sortKey}\0${sortDir}\0${search}\0${filterSpend}\0${filterCategoryId}\0${filterDateFrom}\0${filterDateTo}\0${filterAmountMin}\0${filterAmountMax}`,
+      `${sortKey}\0${sortDir}\0${search}\0${filterSpend}\0${filterNeedsReview}\0${filterCategoryId}\0${filterDateFrom}\0${filterDateTo}\0${filterAmountMin}\0${filterAmountMax}`,
     [
       sortKey,
       sortDir,
       search,
       filterSpend,
+      filterNeedsReview,
       filterCategoryId,
       filterDateFrom,
       filterDateTo,
@@ -789,12 +862,15 @@ function TransactionsPageContent() {
         await upsertImportRule(user.uid, newRule);
       }
 
-      await upsertTransaction(user.uid, {
-        ...stripSplitFromTransaction(t),
-        countsTowardSpending: false,
-        exclusionReason: "user_excluded",
-        updatedAt: Date.now(),
-      });
+      await upsertTransaction(
+        user.uid,
+        withUserEdit(stripSplitFromTransaction(t), {
+          countsTowardSpending: false,
+          exclusionReason: "user_excluded",
+          reimbursable: false,
+          needsReview: false,
+        })
+      );
 
       if (newRule && applyRuleToExisting) {
         let n = 0;
@@ -809,12 +885,15 @@ function TransactionsPageContent() {
             )
           )
             continue;
-          await upsertTransaction(user.uid, {
-            ...stripSplitFromTransaction(row),
-            countsTowardSpending: false,
-            exclusionReason: "transfer",
-            updatedAt: Date.now(),
-          });
+          await upsertTransaction(
+            user.uid,
+            withUserEdit(stripSplitFromTransaction(row), {
+              countsTowardSpending: false,
+              exclusionReason: "transfer",
+              reimbursable: false,
+              needsReview: false,
+            })
+          );
           n++;
         }
         if (n > 0) {
@@ -836,12 +915,15 @@ function TransactionsPageContent() {
   async function toggleExclude(t: Transaction, on: boolean) {
     if (!user) return;
     const base = on ? stripSplitFromTransaction(t) : t;
-    await upsertTransaction(user.uid, {
-      ...base,
-      countsTowardSpending: !on,
-      exclusionReason: on ? "user_excluded" : null,
-      updatedAt: Date.now(),
-    });
+    await upsertTransaction(
+      user.uid,
+      withUserEdit(base, {
+        countsTowardSpending: !on,
+        exclusionReason: on ? "user_excluded" : null,
+        reimbursable: false,
+        needsReview: false,
+      })
+    );
     toast.success(on ? "Excluded from spending" : "Counts toward spending");
   }
 
@@ -849,12 +931,13 @@ function TransactionsPageContent() {
     if (!user) return;
     const id = categoryId ?? "none";
     const cat = id === "none" ? undefined : catMap.get(id);
-    await upsertTransaction(user.uid, {
-      ...t,
-      categoryId: id === "none" ? null : id,
-      countsTowardSpending: cat?.countsTowardSpending ?? true,
-      updatedAt: Date.now(),
-    });
+    await upsertTransaction(
+      user.uid,
+      withUserEdit(
+        t,
+        categoryAssignment(id === "none" ? null : id, cat)
+      )
+    );
   }
 
   function openCategoryDialog(t: Transaction, newCategoryId: string) {
@@ -953,12 +1036,10 @@ function TransactionsPageContent() {
         await upsertImportRule(user.uid, newRule);
       }
 
-      await upsertTransaction(user.uid, {
-        ...tx,
-        categoryId: newCategoryId,
-        countsTowardSpending: cat.countsTowardSpending,
-        updatedAt: Date.now(),
-      });
+      await upsertTransaction(
+        user.uid,
+        withUserEdit(tx, categoryAssignment(newCategoryId, cat))
+      );
       scheduleCategoryRowLinger(tx.id);
 
       if (newRule && categoryApplyExisting) {
@@ -974,12 +1055,10 @@ function TransactionsPageContent() {
           )
             continue;
           if (row.categoryId === newCategoryId) continue;
-          await upsertTransaction(user.uid, {
-            ...row,
-            categoryId: newCategoryId,
-            countsTowardSpending: cat.countsTowardSpending,
-            updatedAt: Date.now(),
-          });
+          await upsertTransaction(
+            user.uid,
+            withUserEdit(row, categoryAssignment(newCategoryId, cat))
+          );
           n++;
         }
         if (n > 0) {
@@ -1029,12 +1108,15 @@ function TransactionsPageContent() {
     for (const id of selected) {
       const t = transactions?.find((x) => x.id === id);
       if (t)
-        await upsertTransaction(user.uid, {
-          ...stripSplitFromTransaction(t),
-          countsTowardSpending: false,
-          exclusionReason: "user_excluded",
-          updatedAt: Date.now(),
-        });
+        await upsertTransaction(
+          user.uid,
+          withUserEdit(stripSplitFromTransaction(t), {
+            countsTowardSpending: false,
+            exclusionReason: "user_excluded",
+            reimbursable: false,
+            needsReview: false,
+          })
+        );
     }
     setSelected(new Set());
     toast.success("Updated selected rows");
@@ -1067,11 +1149,12 @@ function TransactionsPageContent() {
     const { splitExcludedAmount: _, ...base } = latest;
     setSplitSaving(true);
     try {
-      await upsertTransaction(user.uid, {
-        ...base,
-        ...(ex > 0 ? { splitExcludedAmount: ex } : {}),
-        updatedAt: Date.now(),
-      });
+      await upsertTransaction(
+        user.uid,
+        withUserEdit(ex > 0 ? { ...base, splitExcludedAmount: ex } : base, {
+          needsReview: false,
+        })
+      );
       toast.success(ex > 0 ? "Split saved" : "Split cleared");
       closeSplitDialog();
     } finally {
@@ -1152,6 +1235,17 @@ function TransactionsPageContent() {
               <SelectItem value="all">All</SelectItem>
             </SelectContent>
           </Select>
+          <Button
+            type="button"
+            variant={filterNeedsReview ? "default" : "outline"}
+            aria-pressed={filterNeedsReview}
+            onClick={() => setFilterNeedsReview((on) => !on)}
+          >
+            Needs review
+            {transactions?.some((t) => t.needsReview)
+              ? ` (${transactions.filter((t) => t.needsReview).length})`
+              : ""}
+          </Button>
           {selected.size > 0 && (
             <>
               <DropdownMenu>
@@ -1427,14 +1521,21 @@ function TransactionsPageContent() {
                                 ) : null}
                                 <span>{t.description}</span>
                               </span>
+                              <TransactionFlags t={t} />
                             </button>
                           )}
                           {txColumns.source && (
                             <p
                               className="text-muted-foreground text-[11px] leading-snug break-all"
-                              title={t.originalCsvName?.trim() || undefined}
+                              title={
+                                t.accountLabel?.trim() ||
+                                t.originalCsvName?.trim() ||
+                                undefined
+                              }
                             >
-                              {t.originalCsvName?.trim() || "—"}
+                              {t.accountLabel?.trim() ||
+                                t.originalCsvName?.trim() ||
+                                "—"}
                             </p>
                           )}
                         </div>
@@ -1664,8 +1765,11 @@ function TransactionsPageContent() {
                                   />
                                 </NotePreviewTooltip>
                               ) : null}
-                              <span className="min-w-0 break-words [word-break:break-word]">
-                                {t.description}
+                              <span className="min-w-0">
+                                <span className="break-words [word-break:break-word]">
+                                  {t.description}
+                                </span>
+                                <TransactionFlags t={t} />
                               </span>
                             </button>
                           </TableCell>
@@ -1675,10 +1779,14 @@ function TransactionsPageContent() {
                             <span
                               className="line-clamp-2 break-all"
                               title={
-                                t.originalCsvName?.trim() || "Manual or unknown"
+                                t.accountLabel?.trim() ||
+                                t.originalCsvName?.trim() ||
+                                "Manual or unknown"
                               }
                             >
-                              {t.originalCsvName?.trim() || "—"}
+                              {t.accountLabel?.trim() ||
+                                t.originalCsvName?.trim() ||
+                                "—"}
                             </span>
                           </TableCell>
                         )}
