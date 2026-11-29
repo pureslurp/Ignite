@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAdminConfigured } from "@/lib/firebase/admin";
+import { resolveSummaryToday } from "@/lib/analytics/months";
 import { isSummaryRange } from "@/lib/analytics/summary";
 import {
   allowIngestRequest,
@@ -30,11 +31,15 @@ export async function GET(req: NextRequest) {
       { status: 400 }
     );
   }
+  const today = resolveSummaryToday(req.nextUrl.searchParams.get("today"));
+  if (!today.ok) {
+    return NextResponse.json({ error: today.error }, { status: 400 });
+  }
   if (!isAdminConfigured()) {
     return NextResponse.json({ error: "Server not configured" }, { status: 503 });
   }
   try {
-    const result = await readIngestSummary(auth.uid, from, to);
+    const result = await readIngestSummary(auth.uid, from, to, today.today);
     return NextResponse.json(result);
   } catch (err) {
     console.error(

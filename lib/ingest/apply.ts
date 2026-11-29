@@ -1,7 +1,7 @@
 import { getAdminFirestore } from "@/lib/firebase/admin";
 import { shiftIsoDate } from "@/lib/ingest/cutover";
 import { ingestDocId } from "@/lib/ingest/ids";
-import { localToday } from "@/lib/analytics/months";
+import { detroitToday } from "@/lib/analytics/months";
 import { isSummaryRange, summaryFromTransactions } from "@/lib/analytics/summary";
 import {
   ingestResult,
@@ -210,7 +210,12 @@ export async function readIngestMonth(uid: string, month: string) {
 }
 
 /** Typical-vs-total rollup for an inclusive YYYY-MM range. */
-export async function readIngestSummary(uid: string, from: string, to: string) {
+export async function readIngestSummary(
+  uid: string,
+  from: string,
+  to: string,
+  today = detroitToday()
+) {
   if (!isSummaryRange(from, to)) {
     throw new Error("from and to must be YYYY-MM, from <= to, at most 120 months");
   }
@@ -244,5 +249,5 @@ export async function readIngestSummary(uid: string, from: string, to: string) {
   const transactions = txSnap.docs.map((d) =>
     txFromDoc(d.id, d.data() as Record<string, unknown>)
   );
-  return summaryFromTransactions(transactions, categories, { from, to }, localToday());
+  return summaryFromTransactions(transactions, categories, { from, to }, today);
 }

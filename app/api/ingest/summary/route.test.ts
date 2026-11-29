@@ -42,5 +42,21 @@ describe("GET /api/ingest/summary", () => {
       })
     );
     expect(missing.status).toBe(400);
+
+    const badToday = await GET(
+      new NextRequest(
+        "http://localhost/api/ingest/summary?from=2026-09&to=2026-11&today=2026-11-31",
+        { headers: { authorization: "Bearer test-token" } }
+      )
+    );
+    expect(badToday.status).toBe(400);
+
+    const override = await GET(
+      new NextRequest(
+        "http://localhost/api/ingest/summary?from=2026-09&to=2026-11&today=2026-11-28",
+        { headers: { authorization: "Bearer test-token" } }
+      )
+    );
+    expect(override.status).toBe(503);
   });
 });

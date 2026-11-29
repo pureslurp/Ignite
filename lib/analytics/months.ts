@@ -89,12 +89,69 @@ export function monthParts(month: string): {
   };
 }
 
-/** Local civil date, so a late evening does not roll the month in UTC. */
+/** The ledger's home zone. Vercel runs UTC, which is a day ahead after 7pm Detroit. */
+export const LEDGER_TIME_ZONE = "America/Detroit";
+
+/** Viewer's civil date. The browser clock is right for the UI; the API must not use this on the server. */
 export function localToday(now = new Date()): string {
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, "0");
   const d = String(now.getDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
+}
+
+/** Civil date in a named zone. `en-CA` formats as YYYY-MM-DD. */
+export function civilDateInTimeZone(
+  now: Date,
+  timeZone: string
+): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const year = parts.find((part) => part.type === "year")?.value;
+  const month = parts.find((part) => part.type === "month")?.value;
+  const day = parts.find((part) => part.type === "day")?.value;
+  return `${year}-${month}-${day}`;
+}
+
+export function detroitToday(now = new Date()): string {
+  return civilDateInTimeZone(now, LEDGER_TIME_ZONE);
+}
+
+export function isCivilDate(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1) return false;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  );
+}
+
+/**
+ * Summary "today". An explicit `YYYY-MM-DD` wins; otherwise the date is
+ * America/Detroit, not the server's UTC date.
+ */
+export function resolveSummaryToday(
+  override: string | null,
+  now = new Date()
+): { ok: true; today: string } | { ok: false; error: string } {
+  if (override == null || override.trim() === "") {
+    return { ok: true, today: detroitToday(now) };
+  }
+  const value = override.trim();
+  if (!isCivilDate(value)) {
+    return { ok: false, error: "today must be YYYY-MM-DD" };
+  }
+  return { ok: true, today: value };
 }
 
 /**

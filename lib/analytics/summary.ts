@@ -4,7 +4,7 @@ import { roundMoney } from "@/lib/analytics/format";
 import {
   inMonthWindow,
   isYearMonth,
-  localToday,
+  detroitToday,
   monthsInRange,
   partialCutoff,
 } from "@/lib/analytics/months";
@@ -65,7 +65,7 @@ function addCategory(
 export function buildIngestSummary(
   charges: LedgerCharge[],
   range: { from: string; to: string },
-  today = localToday()
+  today = detroitToday()
 ): IngestSummary {
   const months = monthsInRange(range.from, range.to);
   const byMonth: Record<string, MonthRollup> = {};
