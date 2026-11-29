@@ -326,7 +326,7 @@ function TransactionNotesDialog({
     }
     setDraft(tx.notes ?? "");
     setOneOff(tx.oneOff === true);
-  }, [tx?.id]);
+  }, [tx]);
 
   async function handleSave() {
     if (!userUid || !tx) return;

@@ -1,4 +1,4 @@
-import { getDexie } from "@/lib/db/dexie";
+import { getDexie, IGNITE_PREVIEW_DB_NAME } from "@/lib/db/dexie";
 import type { Category, Transaction } from "@/types";
 
 const now = 1_700_000_000_000;
@@ -136,6 +136,9 @@ export const previewTransactions: Transaction[] = seeds.map(transaction);
 
 export async function seedPreviewLedger(): Promise<void> {
   const dexie = getDexie();
+  if (dexie.name !== IGNITE_PREVIEW_DB_NAME) {
+    throw new Error("Preview seed refused to touch the shared ledger");
+  }
   await dexie.transaction(
     "rw",
     dexie.transactions,

@@ -65,7 +65,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="ledger-app flex min-h-screen flex-col md:flex-row">
-      <header className="sticky top-0 z-20 flex items-center gap-3 border-b border-[rgba(22,19,16,0.1)] bg-[#E9E2D4] px-3 py-2.5 md:hidden">
+      <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-[rgba(22,19,16,0.1)] bg-[#E9E2D4] px-3 py-2.5 md:hidden">
         <Link href="/dashboard" className="flex shrink-0 items-center gap-2">
           <Image
             src="/brand/ignite-logo.png"
@@ -78,9 +78,14 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
             Ignite
           </span>
         </Link>
-        <div className="min-w-0 flex-1 overflow-x-auto [mask-image:linear-gradient(to_right,black_calc(100%-18px),transparent)]">
-          <NavLinks compact />
-        </div>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="text-[#4C453C] hover:bg-transparent hover:text-[#161310]"
+          onClick={() => signOut()}
+        >
+          Sign out
+        </Button>
       </header>
 
       <aside className="sticky top-0 hidden h-screen w-[232px] shrink-0 flex-col border-r border-[rgba(22,19,16,0.1)] bg-[#E9E2D4] px-4 pt-5 pb-4 md:flex">
@@ -117,7 +122,41 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
         </div>
       </aside>
 
-      <main className="min-w-0 flex-1 px-4 py-4 md:px-10 md:py-7">{children}</main>
+      <main className="min-w-0 flex-1 px-4 py-4 pb-24 md:px-10 md:py-7 md:pb-7">{children}</main>
+      <nav
+        aria-label="Sections"
+        className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-6 border-t border-[rgba(22,19,16,0.1)] bg-[#E9E2D4] px-1 pt-1 pb-[max(0.4rem,env(safe-area-inset-bottom))] md:hidden"
+      >
+        <BottomTabs />
+      </nav>
     </div>
+  );
+}
+
+function BottomTabs() {
+  const pathname = usePathname();
+  return (
+    <>
+      {nav.map(({ href, label, icon: Icon }) => {
+        const active = pathname === href || pathname.startsWith(`${href}/`);
+        return (
+          <Link
+            key={href}
+            href={href}
+            aria-current={active ? "page" : undefined}
+            className={cn(
+              "flex min-w-0 flex-col items-center gap-1 rounded-lg px-0.5 py-1.5 text-[10px] leading-[1.15] font-medium text-[#4C453C]",
+              active && "bg-[#FFFBF4] text-[#161310]"
+            )}
+          >
+            <Icon
+              className={cn("size-4 shrink-0", active ? "text-[#D63E0F]" : "opacity-80")}
+              aria-hidden
+            />
+            <span className="w-full text-center">{label}</span>
+          </Link>
+        );
+      })}
+    </>
   );
 }
