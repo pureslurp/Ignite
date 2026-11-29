@@ -6,7 +6,10 @@ export interface LikelyDuplicate {
   id: string;
   matchId: string;
   merchant: string;
+  /** Date of the row that needs a look (the excluded or zero copy). */
   date: string;
+  /** Date of the other row in the pair. */
+  matchDate: string;
   amount: number;
   note: string;
 }
@@ -16,10 +19,14 @@ function dayNumber(iso: string): number {
   return Math.floor(Date.UTC(year!, month! - 1, day!) / 86_400_000);
 }
 
+function countsAsZero(charge: LedgerCharge): boolean {
+  return charge.excluded || charge.amount === 0;
+}
+
 /**
  * Same merchant, same amount, a few days apart. Monthly bills are too far
- * apart to match. The excluded copy is the one to look at; if both counted,
- * the later one is the suspect.
+ * apart to match. A pair is a likely duplicate only when one copy is already
+ * excluded or counts as $0. Two counted purchases are left alone.
  */
 export function findLikelyDuplicates(
   charges: LedgerCharge[],
@@ -45,8 +52,11 @@ export function findLikelyDuplicates(
         continue;
       }
       if (amount <= 0) continue;
-      const suspect = left.excluded && !right.excluded ? left : right;
-      const twin = suspect === left ? right : left;
+      const leftQuiet = countsAsZero(left);
+      const rightQuiet = countsAsZero(right);
+      if (leftQuiet === rightQuiet) continue;
+      const suspect = leftQuiet ? left : right;
+      const twin = leftQuiet ? right : left;
       used.add(left.id);
       used.add(right.id);
       found.push({
@@ -54,6 +64,7 @@ export function findLikelyDuplicates(
         matchId: twin.id,
         merchant: suspect.merchant,
         date: suspect.date,
+        matchDate: twin.date,
         amount,
         note:
           suspect.notes ||

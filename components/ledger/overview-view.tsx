@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useCategories, useTransactions } from "@/hooks/use-live-data";
 import {
   averageLabel,
+  averageRepeatsPrevious,
   categoryDeltas,
   compareTypicalMonth,
   oneOffTotal,
@@ -26,8 +27,7 @@ import {
   Panel,
   Segmented,
 } from "@/components/ledger/chrome";
-
-const HIDE_KEY = "ignite-hide-one-offs";
+import { useHideOneOffs } from "@/components/ledger/use-hide-one-offs";
 
 function formatDay(date: string): string {
   const parts = monthParts(date.slice(0, 7));
@@ -39,17 +39,8 @@ export function OverviewView() {
   const categories = useCategories();
   const today = localToday();
   const [month, setMonth] = useState(today.slice(0, 7));
-  const [hideOneOffs, setHideOneOffs] = useState(false);
+  const [hideOneOffs, toggleHide] = useHideOneOffs();
   const [expanded, setExpanded] = useState(false);
-
-  useEffect(() => {
-    if (localStorage.getItem(HIDE_KEY) === "1") setHideOneOffs(true);
-  }, []);
-
-  function toggleHide(next: boolean) {
-    setHideOneOffs(next);
-    localStorage.setItem(HIDE_KEY, next ? "1" : "0");
-  }
 
   const charges = useMemo(() => {
     if (!transactions || !categories) return undefined;
@@ -101,18 +92,21 @@ export function OverviewView() {
     () => (charges ? categoryDeltas(charges, month, today, hideOneOffs) : []),
     [charges, month, today, hideOneOffs]
   );
-  const reviews = useMemo(() => {
+  const monthReviews = useMemo(() => {
     return (charges ?? [])
-      .filter((charge) => charge.needsReview)
-      .sort((a, b) => b.date.localeCompare(a.date))
-      .slice(0, 5);
-  }, [charges]);
-  const duplicates = useMemo(() => {
-    const reviewIds = new Set(reviews.map((charge) => charge.id));
-    return findLikelyDuplicates(charges ?? [])
-      .filter((item) => !reviewIds.has(item.id))
-      .slice(0, 3);
-  }, [charges, reviews]);
+      .filter((charge) => charge.needsReview && charge.date.startsWith(month))
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }, [charges, month]);
+  const reviews = monthReviews.slice(0, 5);
+  const monthDuplicates = useMemo(() => {
+    const reviewIds = new Set(monthReviews.map((charge) => charge.id));
+    return findLikelyDuplicates(charges ?? []).filter(
+      (item) =>
+        !reviewIds.has(item.id) &&
+        (item.date.startsWith(month) || item.matchDate.startsWith(month))
+    );
+  }, [charges, month, monthReviews]);
+  const duplicates = monthDuplicates.slice(0, 3);
   const largest = useMemo(() => {
     return (charges ?? [])
       .filter((charge) => {
@@ -163,9 +157,9 @@ export function OverviewView() {
       : `Deltas vs typical ${monthParts(comparison.previous.month).name}. Click a category to see the charges.`
     : "Click a category to see the charges.";
 
-  const reviewCount = (charges ?? []).filter((charge) => charge.needsReview).length;
-  const duplicateCount = findLikelyDuplicates(charges).length;
-  const queueHint = queueCopy(reviewCount, duplicateCount);
+  const queueHint = queueCopy(monthReviews.length, monthDuplicates.length);
+  const showAverage =
+    comparison.average != null && !averageRepeatsPrevious(comparison);
 
   return (
     <div>
@@ -233,17 +227,22 @@ export function OverviewView() {
               <DeltaText delta={comparison.deltaVsPrevious} />
             </div>
           </article>
-          <article className="flex flex-col justify-center rounded-[14px] border border-[rgba(22,19,16,0.1)] bg-[#FFFBF4] px-4 py-4">
-            <p className="text-[12px] font-semibold text-[#7A7266]">
-              {comparison.average ? averageLabel(comparison.average.months) : "Typical average"}
-            </p>
-            <div className="mt-1.5 flex items-baseline justify-between gap-3">
-              <p className="text-[22px] font-semibold tracking-tight tabular-nums">
-                {comparison.average ? formatMoney(comparison.average.typical) : "—"}
+          {showAverage && comparison.average ? (
+            <article className="flex flex-col justify-center rounded-[14px] border border-[rgba(22,19,16,0.1)] bg-[#FFFBF4] px-4 py-4">
+              <p className="text-[12px] font-semibold text-[#7A7266]">
+                {averageLabel(
+                  comparison.average.months,
+                  comparison.partial ? comparison.throughDay : null
+                )}
               </p>
-              <DeltaText delta={comparison.deltaVsAverage} />
-            </div>
-          </article>
+              <div className="mt-1.5 flex items-baseline justify-between gap-3">
+                <p className="text-[22px] font-semibold tracking-tight tabular-nums">
+                  {formatMoney(comparison.average.typical)}
+                </p>
+                <DeltaText delta={comparison.deltaVsAverage} />
+              </div>
+            </article>
+          ) : null}
         </div>
       </div>
 
@@ -259,27 +258,27 @@ export function OverviewView() {
                 <Link
                   key={row.categoryId}
                   href={transactionHref({ month, category: row.categoryId })}
-                  className="grid grid-cols-[minmax(0,1.15fr)_4.7rem_6.4rem] items-center gap-2 border-t border-[rgba(22,19,16,0.1)] py-2 first:border-t-0 hover:bg-[rgba(214,62,15,0.04)] sm:grid-cols-[9.25rem_minmax(0,1fr)_5.75rem_5.9rem] sm:gap-2.5"
+                  className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-1.5 border-t border-[rgba(22,19,16,0.1)] py-2 first:border-t-0 hover:bg-[rgba(214,62,15,0.04)] sm:grid-cols-[9.25rem_minmax(0,1fr)_5.75rem_5.9rem] sm:gap-2.5"
                 >
-                  <span className="flex min-w-0 items-center gap-2 text-[13.5px] font-medium">
+                  <span className="col-start-1 row-start-1 flex min-w-0 items-center gap-2 text-[13.5px] font-medium">
                     <span
                       className="size-2 shrink-0 rounded-full"
                       style={{ background: color }}
                     />
                     <span className="truncate">{row.name}</span>
                   </span>
-                  <span className="hidden h-1.5 overflow-hidden rounded-full bg-[#E8E0D2] sm:block">
+                  <span className="col-span-3 col-start-1 row-start-2 h-1.5 overflow-hidden rounded-full bg-[#E8E0D2] sm:col-span-1 sm:col-start-2 sm:row-start-1">
                     <span
                       className="block h-full rounded-full"
                       style={{ width: `${width}%`, background: color }}
                     />
                   </span>
-                  <span className="text-right text-[13.5px] font-semibold tabular-nums">
+                  <span className="col-start-2 row-start-1 text-right text-[13.5px] font-semibold tabular-nums sm:col-start-3">
                     {formatMoney(row.amount)}
                   </span>
                   <DeltaText
                     delta={row.delta}
-                    className="text-right text-[11px] sm:text-[12.5px]"
+                    className="col-start-3 row-start-1 text-right text-[11px] sm:col-start-4 sm:text-[12.5px]"
                   />
                 </Link>
               );
@@ -354,7 +353,7 @@ export function OverviewView() {
               <p className="py-2 text-sm text-[#7A7266]">Nothing is waiting on you.</p>
             ) : null}
             <Link
-              href={transactionHref({ needsReview: true, spend: "all" })}
+              href={transactionHref({ month, needsReview: true, spend: "all" })}
               className="mt-1 inline-block py-1.5 text-[12.5px] font-semibold text-[#A82E0A]"
             >
               Open in Transactions →

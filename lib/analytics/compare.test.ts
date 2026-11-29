@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { LedgerCharge } from "@/lib/analytics/charges";
 import {
+  averageLabel,
+  averageRepeatsPrevious,
   categoryDeltas,
   compareTypicalMonth,
   oneOffTotal,
@@ -78,6 +80,10 @@ describe("partial-month comparison", () => {
     expect(comparison.previous).toEqual({ month: "2026-10", typical: 120 });
     expect(comparison.average?.months.sort()).toEqual(["2026-09", "2026-10"]);
     expect(comparison.average?.typical).toBe(90);
+    expect(averageRepeatsPrevious(comparison)).toBe(false);
+    expect(averageLabel(comparison.average!.months, comparison.throughDay)).toBe(
+      "Typical Sep–Oct, days 1–29"
+    );
     expect(comparison.deltaVsPrevious.amount).toBe(30);
     expect(comparison.deltaVsPrevious.tone).toBe("up");
     expect(comparison.deltaVsAverage.amount).toBe(60);
@@ -90,6 +96,27 @@ describe("partial-month comparison", () => {
     expect(comparison.currentTypical).toBe(1020);
     expect(comparison.currentTotal).toBe(11_020);
     expect(comparison.previous?.typical).toBe(60);
+    expect(averageRepeatsPrevious(comparison)).toBe(true);
+    expect(averageLabel(["2026-09"])).toBe("Typical September");
+  });
+
+  it("leaves a month of only one-offs out of the typical average", () => {
+    const onlyLifeEvent = charge({
+      id: "aug-party",
+      date: "2026-08-12",
+      amount: 4_000,
+      rawAmount: 4_000,
+      oneOff: true,
+      categoryId: "celebration",
+      categoryName: "Celebration",
+    });
+    const comparison = compareTypicalMonth(
+      [...charges, onlyLifeEvent],
+      "2026-11",
+      today
+    );
+    expect(comparison.average?.months.sort()).toEqual(["2026-09", "2026-10"]);
+    expect(comparison.average?.typical).toBe(90);
   });
 });
 
@@ -117,12 +144,38 @@ describe("one-off exclusion", () => {
     expect(oneOffTotal([withFlag], "2026-10", null)).toBe(10_000);
   });
 
-  it("compares category bars with one-offs removed from the prior month only", () => {
+  it("compares category bars typical to typical, even when the bar shows the one-off", () => {
     const shown = categoryDeltas(charges, "2026-10", today, false);
     const vehicles = shown.find((row) => row.categoryId === "vehicles");
     expect(vehicles?.amount).toBe(10_000);
     expect(vehicles?.previousTypical).toBe(0);
-    expect(vehicles?.delta.label).toBe("new");
+    expect(vehicles?.delta.label).toBe("—");
+
+    const mixed = categoryDeltas(
+      [
+        ...charges,
+        charge({
+          id: "o-typical-vehicle",
+          date: "2026-10-04",
+          amount: 100,
+          categoryId: "vehicles",
+          categoryName: "Vehicles",
+        }),
+        charge({
+          id: "s-vehicle",
+          date: "2026-09-04",
+          amount: 80,
+          categoryId: "vehicles",
+          categoryName: "Vehicles",
+        }),
+      ],
+      "2026-10",
+      today,
+      false
+    );
+    const mixedVehicles = mixed.find((row) => row.categoryId === "vehicles");
+    expect(mixedVehicles?.amount).toBe(10_100);
+    expect(mixedVehicles?.delta.amount).toBe(20);
 
     const hidden = categoryDeltas(charges, "2026-10", today, true);
     expect(hidden.some((row) => row.categoryId === "vehicles")).toBe(false);

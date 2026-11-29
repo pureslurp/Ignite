@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import {
   Bar,
@@ -36,8 +36,8 @@ import {
   Panel,
   Segmented,
 } from "@/components/ledger/chrome";
+import { useHideOneOffs } from "@/components/ledger/use-hide-one-offs";
 
-const HIDE_KEY = "ignite-hide-one-offs";
 const OTHER = "other";
 const OTHER_COLOR = "#C4B8A4";
 
@@ -51,17 +51,8 @@ export function ReportsView() {
   const [preset, setPreset] = useState<Preset>("3");
   const [customFrom, setCustomFrom] = useState(shiftMonth(endDefault, -2));
   const [customTo, setCustomTo] = useState(endDefault);
-  const [hideOneOffs, setHideOneOffs] = useState(false);
+  const [hideOneOffs, toggleHide] = useHideOneOffs();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (localStorage.getItem(HIDE_KEY) === "1") setHideOneOffs(true);
-  }, []);
-
-  function toggleHide(next: boolean) {
-    setHideOneOffs(next);
-    localStorage.setItem(HIDE_KEY, next ? "1" : "0");
-  }
 
   const range = useMemo(() => {
     if (preset === "custom") {
