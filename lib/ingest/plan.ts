@@ -1,5 +1,6 @@
 import type {
   Category,
+  CategorySource,
   ExclusionReason,
   ImportRule,
   Transaction,
@@ -46,6 +47,8 @@ export interface IngestRow {
   replacesExternalId?: string;
   /** Bot asked for review even when a category name was sent. */
   needsReview: boolean;
+  /** When true, the payload category beats an import rule. */
+  forceCategory: boolean;
 }
 
 export interface IngestRequest {
@@ -74,6 +77,8 @@ export interface IngestTotals {
   month: string;
 }
 
+export type CategorySourceCounts = Record<CategorySource, number>;
+
 export interface IngestResult {
   inserted: number;
   updated: number;
@@ -81,6 +86,7 @@ export interface IngestResult {
   replacedPending: number;
   unknownCategories: string[];
   needsReview: number;
+  categorySources: CategorySourceCounts;
   totals: IngestTotals;
 }
 
@@ -181,6 +187,13 @@ function parseRow(
     (typeof raw.account === "string" && raw.account.trim()) ||
     (typeof raw.accountLabel === "string" && raw.accountLabel.trim()) ||
     "";
+  if (!account) {
+    return {
+      ok: false,
+      status: 400,
+      error: `transactions[${index}].account is required`,
+    };
+  }
   const description =
     typeof raw.description === "string" ? raw.description.trim().slice(0, 500) : "";
   const noteRaw =
@@ -234,6 +247,7 @@ function parseRow(
       netRefund: raw.netRefund === true,
       replacesExternalId: replaces || undefined,
       needsReview: raw.needsReview === true,
+      forceCategory: raw.forceCategory === true,
     },
   };
 }
@@ -306,21 +320,59 @@ function modalMonth(dates: string[]): string {
   return best;
 }
 
-function carryUserEdits(target: Transaction, edited: Transaction): Transaction {
-  const split =
-    edited.splitExcludedAmount != null && edited.splitExcludedAmount > 0
-      ? edited.splitExcludedAmount
-      : undefined;
+function isRealCategory(categoryId: string | null | undefined): boolean {
+  return !!categoryId && categoryId !== UNCATEGORIZED_ID;
+}
+
+/**
+ * Copy only legacy fields Sean actually set. A null or Uncategorized category,
+ * a blank note, a zero split, or a missing exclusion stays off the Plaid row.
+ * `userEdited` is set only when something real was copied. Incoming
+ * `needsReview` is left in place unless a real category replaces the fallback.
+ */
+function carryUserEdits(
+  target: Transaction,
+  edited: Transaction,
+  askedForReview: boolean
+): Transaction {
+  const carried: Partial<Transaction> = {};
+  let carriedSomething = false;
+  const carriedCategory = isRealCategory(edited.categoryId);
+
+  if (carriedCategory) {
+    carried.categoryId = edited.categoryId;
+    carried.categorySource = "user";
+    if (edited.countsTowardSpending === false) {
+      carried.countsTowardSpending = false;
+    }
+    carriedSomething = true;
+  }
+  const notes = edited.notes?.trim();
+  if (notes) {
+    carried.notes = notes;
+    carriedSomething = true;
+  }
+  if (edited.splitExcludedAmount != null && edited.splitExcludedAmount > 0) {
+    carried.splitExcludedAmount = edited.splitExcludedAmount;
+    carriedSomething = true;
+  }
+  if (edited.exclusionReason) {
+    carried.exclusionReason = edited.exclusionReason;
+    carried.countsTowardSpending = false;
+    carriedSomething = true;
+  }
+  if (edited.reimbursable === true) {
+    carried.reimbursable = true;
+    carriedSomething = true;
+  }
+  if (!carriedSomething) return target;
   return {
     ...target,
-    categoryId: edited.categoryId,
-    notes: edited.notes,
-    exclusionReason: edited.exclusionReason,
-    countsTowardSpending: edited.countsTowardSpending,
-    splitExcludedAmount: split,
-    reimbursable: edited.reimbursable === true ? true : undefined,
+    ...carried,
     userEdited: true,
-    needsReview: edited.needsReview === true ? true : undefined,
+    ...(carriedCategory
+      ? { needsReview: askedForReview ? true : undefined }
+      : {}),
   };
 }
 
@@ -390,32 +442,40 @@ export function planIngest(
         : undefined;
 
     const uncertain = row.confidence?.toLowerCase() === "uncertain";
-    const needsReview = uncertain || row.needsReview;
+    const askedForReview = uncertain || row.needsReview;
+    let needsReview = askedForReview;
     let categoryId: string | null = UNCATEGORIZED_ID;
     let countsTowardSpending = true;
     let exclusionReason: ExclusionReason = null;
     let resolvedCat: Category | undefined;
+    let categorySource: CategorySource = "none";
 
-    if (!row.category) {
-      if (!uncertain) {
-        const ruled = applyImportRules(
-          row.description,
-          row.merchant,
-          row.memo,
-          roundMoney(Math.abs(row.amount)),
-          context.rules,
-          categories,
-          row.issuerCategory,
-          context.issuerMap
-        );
-        categoryId = ruled.categoryId ?? UNCATEGORIZED_ID;
-        countsTowardSpending = ruled.countsTowardSpending;
-        exclusionReason = ruled.exclusionReason;
-        resolvedCat = categoryId
-          ? categories.find((c) => c.id === categoryId)
-          : undefined;
+    const amountAbs = roundMoney(Math.abs(row.amount));
+    const ruled = applyImportRules(
+      row.description,
+      row.merchant,
+      row.memo,
+      amountAbs,
+      context.rules,
+      categories,
+      row.issuerCategory,
+      context.issuerMap
+    );
+    const ruleCategory = isRealCategory(ruled.categoryId);
+    const useRule = !row.forceCategory && ruleCategory;
+
+    if (useRule) {
+      categoryId = ruled.categoryId ?? UNCATEGORIZED_ID;
+      resolvedCat = categories.find((c) => c.id === categoryId);
+      countsTowardSpending = ruled.countsTowardSpending;
+      exclusionReason = ruled.exclusionReason;
+      categorySource = "rule";
+      const gated = categoryCountsAs(resolvedCat);
+      if (gated) {
+        countsTowardSpending = false;
+        exclusionReason = exclusionReason ?? gated.reason;
       }
-    } else {
+    } else if (row.category) {
       const found = findCategory(categories, row.category);
       if (found) {
         categoryId = found.id;
@@ -429,11 +489,22 @@ export function planIngest(
         rememberUnknown(row.category);
         categoryId = UNCATEGORIZED_ID;
       }
+      categorySource = "bot";
       const gated = categoryCountsAs(resolvedCat);
       if (gated) {
         countsTowardSpending = false;
         exclusionReason = gated.reason;
       }
+    } else if (!row.forceCategory && ruled.exclusionReason) {
+      categoryId = UNCATEGORIZED_ID;
+      countsTowardSpending = false;
+      exclusionReason = ruled.exclusionReason;
+      categorySource = "none";
+      needsReview = true;
+    } else {
+      categoryId = UNCATEGORIZED_ID;
+      categorySource = "none";
+      needsReview = true;
     }
 
     if (row.exclusionReason) {
@@ -514,6 +585,7 @@ export function planIngest(
       source,
       ...(row.pending ? { pending: true } : {}),
       ...(needsReview ? { needsReview: true } : {}),
+      categorySource,
       ...(reimbursable ? { reimbursable: true } : {}),
       ...(row.account ? { accountLabel: row.account } : {}),
       ...(row.merchant ? { merchant: row.merchant } : {}),
@@ -533,17 +605,18 @@ export function planIngest(
         pending: row.pending ? true : undefined,
         date: row.date,
         amount,
+        categorySource: "user",
         updatedAt: now,
       };
       skippedUserEdited++;
     } else if (pending?.userEdited) {
-      write = carryUserEdits(base, pending);
+      write = carryUserEdits(base, pending, askedForReview);
       if (existing || cutover) updated++;
       else inserted++;
     } else if (cutover) {
-      // Legacy CSV rows predate userEdited. Keep Sean's category, notes,
-      // exclusion, split, and reimbursable, and lock them against the next run.
-      write = carryUserEdits(base, cutover);
+      // Legacy CSV rows predate userEdited. Keep a category, note, exclusion,
+      // split, or reimbursable Sean actually set.
+      write = carryUserEdits(base, cutover, askedForReview);
       updated++;
     } else if (existing) {
       updated++;
@@ -573,8 +646,15 @@ export function planIngest(
 
   const month = modalMonth(writes.map((t) => t.date));
   const byCategory: Record<string, number> = {};
+  const categorySources: CategorySourceCounts = {
+    user: 0,
+    rule: 0,
+    bot: 0,
+    none: 0,
+  };
   let needsReview = 0;
   for (const t of writes) {
+    categorySources[t.categorySource ?? "none"]++;
     if (t.needsReview) needsReview++;
     if (!t.date.startsWith(month)) continue;
     const amt = spendingAmountForTransaction(t);
@@ -593,6 +673,7 @@ export function planIngest(
     replacedPending,
     unknownCategories: unknown,
     needsReview,
+    categorySources,
     totals: { byCategory, month },
     writes,
     deleteIds: [...deleted],
@@ -665,6 +746,7 @@ export function ingestResult(plan: IngestPlan): IngestResult {
     replacedPending: plan.replacedPending,
     unknownCategories: plan.unknownCategories,
     needsReview: plan.needsReview,
+    categorySources: plan.categorySources,
     totals: plan.totals,
   };
 }

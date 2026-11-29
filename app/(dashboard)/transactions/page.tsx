@@ -183,6 +183,7 @@ function categoryAssignment(
   | "exclusionReason"
   | "reimbursable"
   | "needsReview"
+  | "categorySource"
 > {
   const counts = cat?.countsTowardSpending ?? true;
   return {
@@ -195,6 +196,7 @@ function categoryAssignment(
         : "investment",
     reimbursable: false,
     needsReview: false,
+    categorySource: "user",
   };
 }
 

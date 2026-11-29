@@ -40,6 +40,8 @@ Set these in Vercel (Preview and Production). Leave them empty in `.env.example`
 
 Both routes return 503 until those are set. They use the existing `FIREBASE_SERVICE_ACCOUNT_JSON` admin credential. Loose adoption of older CSV rows runs only when the post includes `cutoverBefore` (`YYYY-MM-DD`).
 
+Category precedence on a post is: a category Sean already edited, then a matching import rule (`GET /api/ingest/config` lists them), then the category name in the payload, then Uncategorized with `needsReview`. `forceCategory: true` on a row lets the payload name beat a rule. The response includes `categorySources` counts (`user`, `rule`, `bot`, `none`).
+
 ## Deploy on Vercel
 
 The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.

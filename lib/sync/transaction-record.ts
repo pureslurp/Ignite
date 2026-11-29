@@ -1,4 +1,9 @@
-import type { ExclusionReason, Transaction, TransactionSource } from "@/types";
+import type {
+  CategorySource,
+  ExclusionReason,
+  Transaction,
+  TransactionSource,
+} from "@/types";
 
 function dateFromFirestore(dateVal: unknown): string {
   if (
@@ -34,6 +39,13 @@ function readSource(value: unknown): TransactionSource | undefined {
   return undefined;
 }
 
+function readCategorySource(value: unknown): CategorySource | undefined {
+  if (value === "user" || value === "rule" || value === "bot" || value === "none") {
+    return value;
+  }
+  return undefined;
+}
+
 function readOptionalString(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
@@ -49,6 +61,7 @@ function readPositive(value: unknown): number | undefined {
 
 export function txFromDoc(id: string, data: Record<string, unknown>): Transaction {
   const splitExcludedAmount = readPositive(data.splitExcludedAmount);
+  const categorySource = readCategorySource(data.categorySource);
   return {
     id,
     date: dateFromFirestore(data.date),
@@ -69,6 +82,7 @@ export function txFromDoc(id: string, data: Record<string, unknown>): Transactio
     ...(data.pending === true ? { pending: true } : {}),
     ...(data.needsReview === true ? { needsReview: true } : {}),
     ...(data.userEdited === true ? { userEdited: true } : {}),
+    ...(categorySource ? { categorySource } : {}),
     ...(data.reimbursable === true ? { reimbursable: true } : {}),
     ...(readOptionalString(data.accountLabel)
       ? { accountLabel: readOptionalString(data.accountLabel) }
@@ -106,6 +120,7 @@ export function transactionToFirestoreData(t: Transaction): Record<string, unkno
     pending: t.pending === true,
     needsReview: t.needsReview === true,
     userEdited: t.userEdited === true,
+    categorySource: t.categorySource ?? null,
     reimbursable: t.reimbursable === true,
     accountLabel: t.accountLabel ?? null,
     merchant: t.merchant ?? null,

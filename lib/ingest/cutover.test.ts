@@ -98,4 +98,42 @@ describe("findCutoverMatch", () => {
     });
     expect(allowed?.id).toBe("csv");
   });
+
+  it("does not adopt a Chase 1057 row onto Chase 5515", () => {
+    const csv = tx({
+      id: "csv",
+      dedupeHash: "nope",
+      account: "Chase1057_Activity_20261002.csv",
+      description: "SHEETZ",
+    });
+    const match = findCutoverMatch({
+      dedupeHash: "different",
+      date: "2026-10-02",
+      amount: 116.08,
+      description: "SHEETZ",
+      account: "Chase 5515",
+      looseBefore: "2026-10-03",
+      candidates: [csv],
+    });
+    expect(match).toBeUndefined();
+  });
+
+  it("does not adopt a Capital One row onto Chase", () => {
+    const csv = tx({
+      id: "csv",
+      dedupeHash: "nope",
+      account: "CapOne_2026-10-02_transaction_download.csv",
+      description: "SHEETZ",
+    });
+    const match = findCutoverMatch({
+      dedupeHash: "different",
+      date: "2026-10-02",
+      amount: 116.08,
+      description: "Sheetz",
+      account: "Chase 5515",
+      looseBefore: "2026-10-03",
+      candidates: [csv],
+    });
+    expect(match).toBeUndefined();
+  });
 });

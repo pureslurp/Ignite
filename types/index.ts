@@ -9,6 +9,9 @@ export type ExclusionReason =
 
 export type TransactionSource = "csv" | "plaid" | "manual";
 
+/** Where the category on an ingested row came from. */
+export type CategorySource = "user" | "rule" | "bot" | "none";
+
 export interface Transaction {
   id: string;
   /** ISO date string YYYY-MM-DD */
@@ -45,6 +48,8 @@ export interface Transaction {
    * A later ingest must not overwrite those fields.
    */
   userEdited?: boolean;
+  /** Who chose `categoryId`: the user, an import rule, the bot, or nobody. */
+  categorySource?: CategorySource;
   /** Whole charge is a receivable (or the excluded portion is, when split). */
   reimbursable?: boolean;
   /** Human account label, e.g. "Chase 5515". Shown as the row source when set. */

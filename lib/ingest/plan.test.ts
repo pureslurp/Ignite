@@ -51,6 +51,7 @@ function row(partial: Partial<IngestRow> & Pick<IngestRow, "externalId">): Inges
     reimbursable: false,
     netRefund: false,
     needsReview: false,
+    forceCategory: false,
     ...partial,
   };
 }
@@ -298,7 +299,7 @@ describe("ingest plan", () => {
     expect(plan.writes.find((t) => t.externalId === "f")!.amount).toBe(-8);
   });
 
-  it("applies import rules only when the row has no category", () => {
+  it("lets an import rule beat the bot unless forceCategory or a user edit", () => {
     const rules: ImportRule[] = [
       {
         id: "r1",
@@ -309,26 +310,94 @@ describe("ingest plan", () => {
         createdAt: 0,
         updatedAt: 0,
       },
+      {
+        id: "r2",
+        priority: 1,
+        pattern: "automatic payment",
+        matchType: "contains",
+        action: { type: "set_category", categoryId: "transfer" },
+        createdAt: 0,
+        updatedAt: 0,
+      },
     ];
+    const editedId = ingestDocId("plaid", "edited");
     const plan = planIngest(
       {
         source: "plaid",
         dryRun: true,
         createMissingCategories: false,
         transactions: [
-          row({ externalId: "1", description: "KROGER #12", amount: 30 }),
           row({
-            externalId: "2",
+            externalId: "rule-beats-bot",
+            description: "KROGER #12",
+            category: "Dining",
+            amount: 30,
+          }),
+          row({
+            externalId: "forced",
             description: "KROGER #12",
             category: "Dining",
             amount: 5,
+            forceCategory: true,
+          }),
+          row({
+            externalId: "none",
+            description: "SOMETHING ELSE",
+            amount: 7,
+          }),
+          row({
+            externalId: "edited",
+            description: "KROGER #9",
+            category: "Groceries",
+            amount: 11,
+          }),
+          row({
+            externalId: "xfer",
+            description: "AUTOMATIC PAYMENT",
+            category: "Bills",
+            amount: 100,
           }),
         ],
       },
-      context({ rules })
+      context({
+        rules,
+        existing: [
+          stored({
+            id: editedId,
+            externalId: "edited",
+            source: "plaid",
+            categoryId: "dining",
+            userEdited: true,
+            description: "KROGER #9",
+            amount: 11,
+          }),
+        ],
+      })
     );
-    expect(plan.writes[0]!.categoryId).toBe("groceries");
-    expect(plan.writes[1]!.categoryId).toBe("dining");
+    const byExternal = (id: string) =>
+      plan.writes.find((t) => t.externalId === id)!;
+    expect(byExternal("rule-beats-bot").categoryId).toBe("groceries");
+    expect(byExternal("rule-beats-bot").categorySource).toBe("rule");
+    expect(byExternal("forced").categoryId).toBe("dining");
+    expect(byExternal("forced").categorySource).toBe("bot");
+    expect(byExternal("none").categoryId).toBe("uncategorized");
+    expect(byExternal("none").needsReview).toBe(true);
+    expect(byExternal("none").categorySource).toBe("none");
+    expect(byExternal("edited").categoryId).toBe("dining");
+    expect(byExternal("edited").categorySource).toBe("user");
+    expect(plan.skippedUserEdited).toBe(1);
+    expect(byExternal("xfer").categoryId).toBe("transfer");
+    expect(byExternal("xfer").exclusionReason).toBe("transfer");
+    expect(byExternal("xfer").countsTowardSpending).toBe(false);
+    expect(byExternal("xfer").categorySource).toBe("rule");
+    expect(plan.needsReview).toBe(1);
+    expect(plan.totals.byCategory.Bills).toBeUndefined();
+    expect(plan.categorySources).toEqual({
+      user: 1,
+      rule: 2,
+      bot: 1,
+      none: 1,
+    });
   });
 
   it("adopts a prior CSV row with the same dedupe hash instead of inserting", () => {
@@ -567,6 +636,88 @@ describe("ingest plan", () => {
     expect(plan.deleteIds).toEqual(["csv-sheetz"]);
     expect(plan.writes[0]!.userEdited).toBe(true);
   });
+
+  it("does not copy an empty legacy category over Dining, and keeps needsReview", () => {
+    const incoming = row({
+      externalId: "plaid:dining",
+      description: "EXAMPLE CAFE",
+      amount: 18,
+      date: "2026-11-04",
+      category: "Dining",
+      needsReview: true,
+    });
+    const hash = dedupeHashSync({
+      date: incoming.date,
+      amount: incoming.amount,
+      description: incoming.description,
+    });
+    const blank = stored({
+      id: "csv-blank",
+      dedupeHash: hash,
+      date: "2026-11-04",
+      amount: 18,
+      description: "EXAMPLE CAFE",
+      categoryId: null,
+      notes: "   ",
+      exclusionReason: null,
+      countsTowardSpending: true,
+    });
+    const plan = planIngest(
+      {
+        source: "plaid",
+        dryRun: false,
+        createMissingCategories: false,
+        transactions: [incoming],
+      },
+      context({ csvCandidates: [blank] })
+    );
+    expect(plan.deleteIds).toEqual(["csv-blank"]);
+    expect(plan.writes[0]!.categoryId).toBe("dining");
+    expect(plan.writes[0]!.categorySource).toBe("bot");
+    expect(plan.writes[0]!.userEdited).toBeUndefined();
+    expect(plan.writes[0]!.needsReview).toBe(true);
+    expect(plan.needsReview).toBe(1);
+    expect(plan.totals.byCategory.Dining).toBe(18);
+    expect(plan.totals.byCategory.Uncategorized).toBeUndefined();
+
+    const uncategorized = stored({
+      ...blank,
+      id: "csv-uncat",
+      categoryId: "uncategorized",
+    });
+    const stillDining = planIngest(
+      {
+        source: "plaid",
+        dryRun: false,
+        createMissingCategories: false,
+        transactions: [incoming],
+      },
+      context({ csvCandidates: [uncategorized] })
+    );
+    expect(stillDining.writes[0]!.categoryId).toBe("dining");
+    expect(stillDining.writes[0]!.userEdited).toBeUndefined();
+    expect(stillDining.needsReview).toBe(1);
+
+    const noted = stored({
+      ...blank,
+      id: "csv-note",
+      notes: "keep",
+    });
+    const withNote = planIngest(
+      {
+        source: "plaid",
+        dryRun: false,
+        createMissingCategories: false,
+        transactions: [incoming],
+      },
+      context({ csvCandidates: [noted] })
+    );
+    expect(withNote.writes[0]!.categoryId).toBe("dining");
+    expect(withNote.writes[0]!.notes).toBe("keep");
+    expect(withNote.writes[0]!.userEdited).toBe(true);
+    expect(withNote.writes[0]!.needsReview).toBe(true);
+    expect(withNote.writes[0]!.categorySource).toBe("bot");
+  });
 });
 
 describe("ingest request parsing", () => {
@@ -589,6 +740,28 @@ describe("ingest request parsing", () => {
     });
     expect(parsed.ok).toBe(false);
     if (!parsed.ok) expect(parsed.status).toBe(400);
+  });
+
+  it("rejects a blank account", () => {
+    const blank = parseIngestRequest({
+      transactions: [
+        {
+          externalId: "x",
+          date: "2026-11-01",
+          amount: 1,
+          description: "X",
+          account: "   ",
+        },
+      ],
+    });
+    expect(blank.ok).toBe(false);
+    if (!blank.ok) expect(blank.status).toBe(400);
+
+    const missing = parseIngestRequest({
+      transactions: [{ externalId: "x", date: "2026-11-01", amount: 1, description: "X" }],
+    });
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) expect(missing.status).toBe(400);
   });
 
   it("rejects a missing external id", () => {

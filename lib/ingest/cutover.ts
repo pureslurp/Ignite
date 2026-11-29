@@ -141,9 +141,18 @@ export function findCutoverMatch(args: {
     const existingAccount = c.accountLabel || c.account || c.originalCsvName || "";
     const accountOk = accountsCompatible(args.account, existingAccount);
     if (accountOk && descriptionsSimilar(args.description, c.description)) return true;
-    // Same calendar day and nearly the same description, even if the filename
-    // doesn't carry a last-4 (CapOne_2026-10-02_transaction_download.csv).
-    return days === 0 && descriptionsVerySimilar(args.description, c.description);
+    // Same day and nearly the same text. Still require a compatible account,
+    // unless the legacy label has no last-4 and no known institution
+    // (mystery-export.csv). A Chase 1057 row must not adopt onto Chase 5515,
+    // and a Capital One file must not adopt onto Chase.
+    const unlabeled =
+      cardMasks(existingAccount).length === 0 &&
+      institutionKey(existingAccount) == null;
+    return (
+      days === 0 &&
+      descriptionsVerySimilar(args.description, c.description) &&
+      (accountOk || unlabeled)
+    );
   });
   return loose.length === 1 ? loose[0] : undefined;
 }
