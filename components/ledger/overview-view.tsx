@@ -4,12 +4,13 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useCategories, useTransactions } from "@/hooks/use-live-data";
 import {
-  averageLabel,
-  averageRepeatsPrevious,
   categoryDeltas,
   compareTypicalMonth,
+  GAUGE_MARK,
   oneOffTotal,
   sumCharges,
+  type MonthBaseline,
+  type SpendDelta,
 } from "@/lib/analytics/compare";
 import { chargeFromTransaction } from "@/lib/analytics/charges";
 import { displayCategoryColor } from "@/lib/analytics/colors";
@@ -23,9 +24,9 @@ import {
   Eyebrow,
   HideOneOffToggle,
   NoteBanner,
+  MonthStepper,
   PageTitle,
   Panel,
-  Segmented,
 } from "@/components/ledger/chrome";
 import { useHideOneOffs } from "@/components/ledger/use-hide-one-offs";
 
@@ -130,7 +131,7 @@ export function OverviewView() {
   const banners: string[] = [];
   if (comparison.partial && comparison.throughDay) {
     banners.push(
-      `${parts.name} is still open. Totals run through ${parts.short} ${comparison.throughDay}, and comparisons use that same day-of-month cutoff in earlier months.`
+      `${parts.name} is still open, so this total runs through ${parts.short} ${comparison.throughDay}. Last month and ${parts.name} ${Number(parts.year) - 1} are complete months.`
     );
   }
   if (!hideOneOffs && lifeEvents > 0) {
@@ -144,22 +145,11 @@ export function OverviewView() {
     );
   }
 
-  const previousLabel = comparison.previous
-    ? comparison.partial && comparison.throughDay
-      ? `typical ${monthParts(comparison.previous.month).short} 1–${comparison.throughDay}`
-      : `typical ${monthParts(comparison.previous.month).name}`
-    : "previous month";
-  const maxCategory = categoriesShown[0]?.amount || 1;
   const visibleCategories = expanded ? categoriesShown : categoriesShown.slice(0, 8);
-  const categoryHint = comparison.previous
-    ? comparison.partial && comparison.throughDay
-      ? `Deltas vs typical ${monthParts(comparison.previous.month).short} 1–${comparison.throughDay}, so one-off life events don’t warp the comparison. Click a category to see the charges.`
-      : `Deltas vs typical ${monthParts(comparison.previous.month).name}. Click a category to see the charges.`
-    : "Click a category to see the charges.";
+  const categoryHint =
+    "The line on each bar is the average of recent months. The bar meets that line when this month matches the average, and passes it when you spend more. The change is versus last month. Click a category to see the charges.";
 
   const queueHint = queueCopy(monthReviews.length, monthDuplicates.length);
-  const showAverage =
-    comparison.average != null && !averageRepeatsPrevious(comparison);
 
   return (
     <div>
@@ -169,17 +159,13 @@ export function OverviewView() {
           <PageTitle emphasis={parts.name} rest={` ${parts.year}`} />
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
-          <Segmented
-            ariaLabel="Month"
+          <MonthStepper
+            months={months}
             value={month}
             onChange={(next) => {
               setMonth(next);
               setExpanded(false);
             }}
-            options={months.map((key) => ({
-              id: key,
-              label: monthParts(key).short,
-            }))}
           />
           <HideOneOffToggle
             id="overview-hide-one-offs"
@@ -218,31 +204,14 @@ export function OverviewView() {
           </p>
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-1">
-          <article className="flex flex-col justify-center rounded-[14px] border border-[rgba(22,19,16,0.1)] bg-[#FFFBF4] px-4 py-4">
-            <p className="text-[12px] font-semibold text-[#7A7266]">vs {previousLabel}</p>
-            <div className="mt-1.5 flex items-baseline justify-between gap-3">
-              <p className="text-[22px] font-semibold tracking-tight tabular-nums">
-                {comparison.previous ? formatMoney(comparison.previous.typical) : "—"}
-              </p>
-              <DeltaText delta={comparison.deltaVsPrevious} />
-            </div>
-          </article>
-          {showAverage && comparison.average ? (
-            <article className="flex flex-col justify-center rounded-[14px] border border-[rgba(22,19,16,0.1)] bg-[#FFFBF4] px-4 py-4">
-              <p className="text-[12px] font-semibold text-[#7A7266]">
-                {averageLabel(
-                  comparison.average.months,
-                  comparison.partial ? comparison.throughDay : null
-                )}
-              </p>
-              <div className="mt-1.5 flex items-baseline justify-between gap-3">
-                <p className="text-[22px] font-semibold tracking-tight tabular-nums">
-                  {formatMoney(comparison.average.typical)}
-                </p>
-                <DeltaText delta={comparison.deltaVsAverage} />
-              </div>
-            </article>
-          ) : null}
+          <ComparisonCard
+            baseline={comparison.previous}
+            delta={comparison.deltaVsPrevious}
+          />
+          <ComparisonCard
+            baseline={comparison.yearAgo}
+            delta={comparison.deltaVsYearAgo}
+          />
         </div>
       </div>
 
@@ -252,7 +221,6 @@ export function OverviewView() {
             <p className="py-6 text-sm text-[#7A7266]">No spending in this month.</p>
           ) : (
             visibleCategories.map((row) => {
-              const width = Math.max(4, Math.round((row.amount / maxCategory) * 100));
               const color = colorFor.get(row.categoryId) ?? "#8A7E72";
               return (
                 <Link
@@ -267,11 +235,20 @@ export function OverviewView() {
                     />
                     <span className="truncate">{row.name}</span>
                   </span>
-                  <span className="col-span-3 col-start-1 row-start-2 h-1.5 overflow-hidden rounded-full bg-[#E8E0D2] sm:col-span-1 sm:col-start-2 sm:row-start-1">
-                    <span
-                      className="block h-full rounded-full"
-                      style={{ width: `${width}%`, background: color }}
-                    />
+                  <span className="relative col-span-3 col-start-1 row-start-2 h-2 sm:col-span-1 sm:col-start-2 sm:row-start-1">
+                    <span className="absolute inset-0 overflow-hidden rounded-full bg-[#E8E0D2]">
+                      <span
+                        className="absolute inset-y-0 left-0 rounded-full"
+                        style={{ width: `${row.fill}%`, background: color }}
+                      />
+                    </span>
+                    {row.average != null ? (
+                      <span
+                        className="absolute top-[-3px] bottom-[-3px] w-0.5 bg-[#161310]"
+                        style={{ left: `${GAUGE_MARK}%` }}
+                        title="Recent average"
+                      />
+                    ) : null}
                   </span>
                   <span className="col-start-2 row-start-1 text-right text-[13.5px] font-semibold tabular-nums sm:col-start-3">
                     {formatMoney(row.amount)}
@@ -404,6 +381,31 @@ export function OverviewView() {
         </div>
       </div>
     </div>
+  );
+}
+
+function ComparisonCard({
+  baseline,
+  delta,
+}: {
+  baseline: MonthBaseline;
+  delta: SpendDelta;
+}) {
+  const parts = monthParts(baseline.month);
+  return (
+    <article className="flex flex-col justify-center rounded-[14px] border border-[rgba(22,19,16,0.1)] bg-[#FFFBF4] px-4 py-4">
+      <p className="text-[12px] font-semibold text-[#7A7266]">
+        vs {parts.name} {parts.year}
+      </p>
+      <p className="mt-1.5 text-[22px] leading-none tracking-tight">
+        <DeltaText delta={delta} className="text-[22px]" />
+      </p>
+      <p className="mt-1.5 text-[12.5px] text-[#7A7266]">
+        {baseline.typical == null
+          ? "No charges that month"
+          : `${formatMoney(baseline.typical)} that month`}
+      </p>
+    </article>
   );
 }
 

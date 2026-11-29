@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { LedgerCharge } from "@/lib/analytics/charges";
 import {
-  averageLabel,
-  averageRepeatsPrevious,
+  categoryAverage,
   categoryDeltas,
   compareTypicalMonth,
+  gaugeFillPercent,
   oneOffTotal,
   sumCharges,
 } from "@/lib/analytics/compare";
@@ -65,8 +65,8 @@ const charges: LedgerCharge[] = [
   }),
 ];
 
-describe("partial-month comparison", () => {
-  it("cuts an open month off at today's day and applies that day to earlier months", () => {
+describe("month comparisons", () => {
+  it("keeps an open month partial and compares it with full earlier months", () => {
     expect(partialCutoff("2026-11", today)).toBe(29);
     expect(partialCutoff("2026-11", "2026-11-30")).toBeNull();
     expect(partialCutoff("2026-10", today)).toBeNull();
@@ -74,33 +74,39 @@ describe("partial-month comparison", () => {
     const comparison = compareTypicalMonth(charges, "2026-11", today);
     expect(comparison.partial).toBe(true);
     expect(comparison.throughDay).toBe(29);
-    // Nov 5's $200 life event is out of the typical total. Oct 30 is past the cutoff.
+    // Nov 5's $200 life event stays out. October includes the Oct 30 charge.
     expect(comparison.currentTypical).toBe(150);
     expect(comparison.currentTotal).toBe(350);
-    expect(comparison.previous).toEqual({ month: "2026-10", typical: 120 });
-    expect(comparison.average?.months.sort()).toEqual(["2026-09", "2026-10"]);
-    expect(comparison.average?.typical).toBe(90);
-    expect(averageRepeatsPrevious(comparison)).toBe(false);
-    expect(averageLabel(comparison.average!.months, comparison.throughDay)).toBe(
-      "Typical Sep–Oct, days 1–29"
-    );
-    expect(comparison.deltaVsPrevious.amount).toBe(30);
-    expect(comparison.deltaVsPrevious.tone).toBe("up");
-    expect(comparison.deltaVsAverage.amount).toBe(60);
+    expect(comparison.previous).toEqual({ month: "2026-10", typical: 1020 });
+    expect(comparison.yearAgo).toEqual({ month: "2025-11", typical: null });
+    expect(comparison.deltaVsPrevious.amount).toBe(-870);
+    expect(comparison.deltaVsPrevious.tone).toBe("down");
+    expect(comparison.deltaVsYearAgo.label).toBe("—");
   });
 
-  it("compares a closed month in full, still on typical spending", () => {
+  it("compares a closed month with the full previous month, still on typical spending", () => {
     const comparison = compareTypicalMonth(charges, "2026-10", today);
     expect(comparison.partial).toBe(false);
     expect(comparison.throughDay).toBeNull();
     expect(comparison.currentTypical).toBe(1020);
     expect(comparison.currentTotal).toBe(11_020);
-    expect(comparison.previous?.typical).toBe(60);
-    expect(averageRepeatsPrevious(comparison)).toBe(true);
-    expect(averageLabel(["2026-09"])).toBe("Typical September");
+    expect(comparison.previous.typical).toBe(60);
   });
 
-  it("leaves a month of only one-offs out of the typical average", () => {
+  it("uses the same month last year when that year has charges", () => {
+    const lastYear = charge({
+      id: "ly",
+      date: "2025-11-04",
+      amount: 90,
+      categoryId: "groceries",
+      categoryName: "Groceries",
+    });
+    const comparison = compareTypicalMonth([...charges, lastYear], "2026-11", today);
+    expect(comparison.yearAgo).toEqual({ month: "2025-11", typical: 90 });
+    expect(comparison.deltaVsYearAgo.amount).toBe(60);
+  });
+
+  it("leaves a month of only one-offs out of a category average", () => {
     const onlyLifeEvent = charge({
       id: "aug-party",
       date: "2026-08-12",
@@ -110,13 +116,13 @@ describe("partial-month comparison", () => {
       categoryId: "celebration",
       categoryName: "Celebration",
     });
-    const comparison = compareTypicalMonth(
-      [...charges, onlyLifeEvent],
-      "2026-11",
-      today
-    );
-    expect(comparison.average?.months.sort()).toEqual(["2026-09", "2026-10"]);
-    expect(comparison.average?.typical).toBe(90);
+    const withAugust = [...charges, onlyLifeEvent];
+    expect(categoryAverage(withAugust, "2026-11", "groceries")).toBe(70);
+    expect(categoryAverage(withAugust, "2026-11", "celebration")).toBeNull();
+    expect(gaugeFillPercent(70, 70)).toBe(75);
+    expect(gaugeFillPercent(140, 70)).toBe(100);
+    expect(gaugeFillPercent(35, 70)).toBe(38);
+    expect(gaugeFillPercent(100, null)).toBe(0);
   });
 });
 

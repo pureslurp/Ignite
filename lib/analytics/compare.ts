@@ -2,7 +2,6 @@ import type { LedgerCharge } from "@/lib/analytics/charges";
 import { roundMoney, formatDeltaDollars } from "@/lib/analytics/format";
 import {
   inMonthWindow,
-  monthParts,
   partialCutoff,
   shiftMonth,
 } from "@/lib/analytics/months";
@@ -86,7 +85,8 @@ export function oneOffTotal(
 
 export interface MonthBaseline {
   month: string;
-  typical: number;
+  /** Typical spending for the whole month. Null when that month has no counted charges. */
+  typical: number | null;
 }
 
 export interface TypicalComparison {
@@ -94,15 +94,16 @@ export interface TypicalComparison {
   throughDay: number | null;
   currentTypical: number;
   currentTotal: number;
-  previous: MonthBaseline | null;
-  /** Up to the three prior calendar months that actually have charges. */
-  average: {
-    months: string[];
-    typical: number;
-  } | null;
+  /** The calendar month before this one, in full. */
+  previous: MonthBaseline;
+  /** The same month a year earlier, in full. */
+  yearAgo: MonthBaseline;
   deltaVsPrevious: SpendDelta;
-  deltaVsAverage: SpendDelta;
+  deltaVsYearAgo: SpendDelta;
 }
+
+/** Where the recent-average mark sits on a category gauge. */
+export const GAUGE_MARK = 75;
 
 function monthHasCharges(charges: LedgerCharge[], month: string): boolean {
   return charges.some(
@@ -118,11 +119,18 @@ function monthHasTypical(charges: LedgerCharge[], month: string): boolean {
   );
 }
 
+function fullMonthBaseline(charges: LedgerCharge[], month: string): MonthBaseline {
+  if (!monthHasCharges(charges, month)) return { month, typical: null };
+  return {
+    month,
+    typical: sumCharges(charges, { month, mode: "typical" }).total,
+  };
+}
+
 /**
- * Compare a month's typical spending with the previous month and with the
- * average of up to three prior months. An open month uses the same
- * day-of-month cutoff on every side, so a partial November is not scored
- * against a full October.
+ * Compare a month's typical spending with all of last month and with all of
+ * the same month last year. An open month still stops at today on its own
+ * side. The earlier months are complete.
  */
 export function compareTypicalMonth(
   charges: LedgerCharge[],
@@ -140,42 +148,8 @@ export function compareTypicalMonth(
     throughDay,
     mode: "all",
   }).total;
-
-  const previousMonth = shiftMonth(month, -1);
-  const previous = monthHasCharges(charges, previousMonth)
-    ? {
-        month: previousMonth,
-        typical: sumCharges(charges, {
-          month: previousMonth,
-          throughDay,
-          mode: "typical",
-        }).total,
-      }
-    : null;
-
-  const averageMonths: string[] = [];
-  for (let i = 1; i <= 3; i++) {
-    const candidate = shiftMonth(month, -i);
-    if (monthHasTypical(charges, candidate)) averageMonths.push(candidate);
-  }
-  const average =
-    averageMonths.length > 0
-      ? {
-          months: averageMonths,
-          typical: roundMoney(
-            averageMonths.reduce(
-              (sum, candidate) =>
-                sum +
-                sumCharges(charges, {
-                  month: candidate,
-                  throughDay,
-                  mode: "typical",
-                }).total,
-              0
-            ) / averageMonths.length
-          ),
-        }
-      : null;
+  const previous = fullMonthBaseline(charges, shiftMonth(month, -1));
+  const yearAgo = fullMonthBaseline(charges, shiftMonth(month, -12));
 
   return {
     partial: throughDay != null,
@@ -183,34 +157,46 @@ export function compareTypicalMonth(
     currentTypical,
     currentTotal,
     previous,
-    average,
-    deltaVsPrevious: spendDelta(currentTypical, previous ? previous.typical : null),
-    deltaVsAverage: spendDelta(currentTypical, average ? average.typical : null),
+    yearAgo,
+    deltaVsPrevious: spendDelta(currentTypical, previous.typical),
+    deltaVsYearAgo: spendDelta(currentTypical, yearAgo.typical),
   };
 }
 
-export function averageLabel(
-  months: string[],
-  throughDay: number | null = null
-): string {
-  if (months.length === 0) return "Typical average";
-  const ordered = [...months].sort();
-  const first = monthParts(ordered[0]!);
-  const last = monthParts(ordered[ordered.length - 1]!);
-  const span =
-    ordered.length === 1 ? first.short : `${first.short}–${last.short}`;
-  if (throughDay != null) return `Typical ${span}, days 1–${throughDay}`;
-  if (ordered.length === 1) return `Typical ${first.name}`;
-  return `Typical avg. of ${span}`;
+/**
+ * Typical average for one category across up to three earlier months.
+ * A month of only one-offs is skipped. A month that had other spending but
+ * nothing in this category counts as zero, so a rare category does not
+ * look like a monthly habit.
+ */
+export function categoryAverage(
+  charges: LedgerCharge[],
+  month: string,
+  categoryId: string
+): number | null {
+  const samples: number[] = [];
+  for (let i = 1; i <= 3; i++) {
+    const candidate = shiftMonth(month, -i);
+    if (!monthHasTypical(charges, candidate)) continue;
+    samples.push(
+      sumCharges(charges, {
+        month: candidate,
+        mode: "typical",
+        categoryId,
+      }).total
+    );
+  }
+  if (samples.length === 0 || samples.every((sample) => sample === 0)) return null;
+  return roundMoney(samples.reduce((sum, sample) => sum + sample, 0) / samples.length);
 }
 
-/** The average card repeats "vs previous" when that is its only month. */
-export function averageRepeatsPrevious(comparison: TypicalComparison): boolean {
-  if (!comparison.average || !comparison.previous) return false;
-  return (
-    comparison.average.months.length === 1 &&
-    comparison.average.months[0] === comparison.previous.month
-  );
+/**
+ * Fill width for a gauge whose average mark is at 75%. Matching the average
+ * lands on the mark. Spending more runs toward the end of the track.
+ */
+export function gaugeFillPercent(current: number, average: number | null): number {
+  if (average == null || average <= 0 || current <= 0) return 0;
+  return Math.min(100, Math.round((current / average) * GAUGE_MARK));
 }
 
 export interface CategoryDelta {
@@ -218,8 +204,12 @@ export interface CategoryDelta {
   name: string;
   /** Amount shown for this month. Honors the one-off toggle. The delta does not. */
   amount: number;
-  /** Prior month with one-offs removed and the same cutoff. */
+  /** All of last month, one-offs removed. */
   previousTypical: number;
+  /** Average the gauge mark represents. Null when this category has no recent history. */
+  average: number | null;
+  /** Width of the gauge fill, 0–100. The average mark stays at {@link GAUGE_MARK}. */
+  fill: number;
   delta: SpendDelta;
 }
 
@@ -258,16 +248,18 @@ export function categoryDeltas(
     const previousTypical = hasPrevious
       ? sumCharges(charges, {
           month: previousMonth,
-          throughDay,
           mode: "typical",
           categoryId,
         }).total
       : 0;
+    const average = categoryAverage(charges, month, categoryId);
     rows.push({
       categoryId,
       name: sample?.categoryName ?? "Uncategorized",
       amount,
       previousTypical,
+      average,
+      fill: gaugeFillPercent(amount, average),
       delta: spendDelta(
         currentTypical,
         hasPrevious ? previousTypical : null

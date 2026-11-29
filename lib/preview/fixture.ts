@@ -130,6 +130,9 @@ const seeds: Seed[] = [
   { id: "nov-shop", date: "2026-11-26", amount: 64, merchant: "Trail Outfitters", categoryId: "shopping", account: "North Card" },
   { id: "nov-app", date: "2026-11-27", amount: 6.99, merchant: "Pocket Tools", categoryId: "apps", account: "North Card" },
   { id: "nov-diner-3", date: "2026-11-29", amount: 38.5, merchant: "Lantern Diner", categoryId: "dining" },
+  { id: "ly-grocer", date: "2025-11-08", amount: 420, merchant: "Linden Grocer", categoryId: "groceries" },
+  { id: "ly-heat", date: "2025-11-12", amount: 180, merchant: "Linden Heat", categoryId: "bills" },
+  { id: "old-press", date: "2024-12-04", amount: 36, merchant: "Winter Press", categoryId: "shopping" },
 ];
 
 export const previewTransactions: Transaction[] = seeds.map(transaction);
