@@ -365,6 +365,10 @@ function carryUserEdits(
     carried.reimbursable = true;
     carriedSomething = true;
   }
+  if (edited.oneOff === true || edited.oneOff === false) {
+    carried.oneOff = edited.oneOff;
+    carriedSomething = true;
+  }
   if (!carriedSomething) return target;
   return {
     ...target,
@@ -624,6 +628,14 @@ export function planIngest(
       inserted++;
     }
 
+    const priorOneOff = existing?.oneOff ?? pending?.oneOff;
+    if (
+      (priorOneOff === true || priorOneOff === false) &&
+      write.oneOff !== priorOneOff
+    ) {
+      write = { ...write, oneOff: priorOneOff, userEdited: true };
+    }
+
     writes.push(write);
     live.set(id, write);
 
@@ -702,6 +714,12 @@ export interface IngestMonthRow {
   categoryId: string | null;
   category: string;
   spending: number;
+  description: string;
+  merchant: string | null;
+  account: string | null;
+  needsReview: boolean;
+  oneOff: boolean;
+  categorySource: CategorySource | null;
 }
 
 export function summarizeIngestMonth(
@@ -733,6 +751,12 @@ export function summarizeIngestMonth(
       categoryId: t.categoryId,
       category,
       spending: amount,
+      description: t.description,
+      merchant: t.merchant ?? null,
+      account: t.accountLabel || t.account || null,
+      needsReview: t.needsReview === true,
+      oneOff: t.oneOff === true,
+      categorySource: t.categorySource ?? null,
     };
   });
   return { month, transactions: rows, totals: { byCategory, spending } };

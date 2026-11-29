@@ -14,6 +14,7 @@ import { getFirestoreDb } from "@/lib/firebase/client";
 import type { Transaction, Category, ImportRule, BudgetMonth, UserSettings } from "@/types";
 import { getDexie } from "@/lib/db/dexie";
 import { DEFAULT_CATEGORY_SEED, UNCATEGORIZED_ID } from "@/lib/constants";
+import { isIgnitePreview } from "@/lib/preview/mode";
 import {
   transactionToFirestoreData,
   txFromDoc,
@@ -160,23 +161,28 @@ export function subscribeToFirestore(
 }
 
 export async function upsertTransaction(uid: string, t: Transaction): Promise<void> {
-  const db = getFirestoreDb();
   const dexie = getDexie();
-  const ref = doc(db, "users", uid, "transactions", t.id);
   // IndexedDB first so useLiveQuery updates the UI immediately; then sync to Firestore.
   await dexie.transactions.put(t);
-  await setDoc(ref, transactionToFirestoreData(t));
+  if (isIgnitePreview()) return;
+  const db = getFirestoreDb();
+  await setDoc(
+    doc(db, "users", uid, "transactions", t.id),
+    transactionToFirestoreData(t)
+  );
 }
 
 export async function deleteTransaction(uid: string, id: string): Promise<void> {
-  const db = getFirestoreDb();
   await getDexie().transactions.delete(id);
+  if (isIgnitePreview()) return;
+  const db = getFirestoreDb();
   await deleteDoc(doc(db, "users", uid, "transactions", id));
 }
 
 export async function upsertCategory(uid: string, c: Category): Promise<void> {
-  const db = getFirestoreDb();
   await getDexie().categories.put(c);
+  if (isIgnitePreview()) return;
+  const db = getFirestoreDb();
   await setDoc(doc(db, "users", uid, "categories", c.id), {
     name: c.name,
     color: c.color,
@@ -189,14 +195,16 @@ export async function upsertCategory(uid: string, c: Category): Promise<void> {
 
 export async function deleteCategory(uid: string, id: string): Promise<void> {
   if (id === UNCATEGORIZED_ID) return;
-  const db = getFirestoreDb();
   await getDexie().categories.delete(id);
+  if (isIgnitePreview()) return;
+  const db = getFirestoreDb();
   await deleteDoc(doc(db, "users", uid, "categories", id));
 }
 
 export async function upsertImportRule(uid: string, r: ImportRule): Promise<void> {
-  const db = getFirestoreDb();
   await getDexie().importRules.put(r);
+  if (isIgnitePreview()) return;
+  const db = getFirestoreDb();
   await setDoc(doc(db, "users", uid, "importRules", r.id), {
     priority: r.priority,
     pattern: r.pattern,
@@ -209,14 +217,16 @@ export async function upsertImportRule(uid: string, r: ImportRule): Promise<void
 }
 
 export async function deleteImportRule(uid: string, id: string): Promise<void> {
-  const db = getFirestoreDb();
   await getDexie().importRules.delete(id);
+  if (isIgnitePreview()) return;
+  const db = getFirestoreDb();
   await deleteDoc(doc(db, "users", uid, "importRules", id));
 }
 
 export async function upsertBudgetMonth(uid: string, b: BudgetMonth): Promise<void> {
-  const db = getFirestoreDb();
   await getDexie().budgets.put(b);
+  if (isIgnitePreview()) return;
+  const db = getFirestoreDb();
   await setDoc(doc(db, "users", uid, "budgets", b.month), {
     month: b.month,
     categoryBudgets: b.categoryBudgets,
@@ -228,7 +238,6 @@ export async function saveUserSettings(
   uid: string,
   partial: Partial<UserSettings>
 ): Promise<void> {
-  const db = getFirestoreDb();
   const existing = await getDexie().settings.get("default");
   const { key: _k, ...rest } = existing ?? { key: "default" as const };
   const merged: UserSettings = {
@@ -237,6 +246,8 @@ export async function saveUserSettings(
     updatedAt: Date.now(),
   };
   await getDexie().settings.put({ key: "default", ...merged });
+  if (isIgnitePreview()) return;
+  const db = getFirestoreDb();
   await setDoc(doc(db, "users", uid, "settings", "default"), merged, {
     merge: true,
   });

@@ -1,6 +1,8 @@
 import { getAdminFirestore } from "@/lib/firebase/admin";
 import { shiftIsoDate } from "@/lib/ingest/cutover";
 import { ingestDocId } from "@/lib/ingest/ids";
+import { localToday } from "@/lib/analytics/months";
+import { isSummaryRange, summaryFromTransactions } from "@/lib/analytics/summary";
 import {
   ingestResult,
   normalizeIngestSource,
@@ -205,4 +207,42 @@ export async function readIngestMonth(uid: string, month: string) {
     txFromDoc(d.id, d.data() as Record<string, unknown>)
   );
   return summarizeIngestMonth(bounds.start.slice(0, 7), transactions, categories);
+}
+
+/** Typical-vs-total rollup for an inclusive YYYY-MM range. */
+export async function readIngestSummary(uid: string, from: string, to: string) {
+  if (!isSummaryRange(from, to)) {
+    throw new Error("from and to must be YYYY-MM, from <= to, at most 120 months");
+  }
+  const start = parseMonth(from);
+  const end = parseMonth(to);
+  if (!start || !end) {
+    throw new Error("from and to must be YYYY-MM");
+  }
+  const db = getAdminFirestore();
+  const user = db.collection("users").doc(uid);
+  const [txSnap, catSnap] = await Promise.all([
+    user
+      .collection("transactions")
+      .where("date", ">=", start.start)
+      .where("date", "<=", end.end)
+      .get(),
+    user.collection("categories").get(),
+  ]);
+  const categories: Category[] = catSnap.docs.map((d) => {
+    const data = d.data();
+    return {
+      id: d.id,
+      name: String(data.name ?? ""),
+      color: String(data.color ?? "#888"),
+      sortOrder: Number(data.sortOrder ?? 0),
+      countsTowardSpending: data.countsTowardSpending !== false,
+      createdAt: Number(data.createdAt ?? 0),
+      updatedAt: Number(data.updatedAt ?? 0),
+    };
+  });
+  const transactions = txSnap.docs.map((d) =>
+    txFromDoc(d.id, d.data() as Record<string, unknown>)
+  );
+  return summaryFromTransactions(transactions, categories, { from, to }, localToday());
 }
