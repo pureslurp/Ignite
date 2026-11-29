@@ -169,6 +169,35 @@ function withUserEdit(
   };
 }
 
+/**
+ * Recategorizing clears a previous exclusion (card payment, reimbursable, …)
+ * so the row follows the new category. A non-spending category stays excluded.
+ */
+function categoryAssignment(
+  categoryId: string | null,
+  cat: Category | undefined
+): Pick<
+  Transaction,
+  | "categoryId"
+  | "countsTowardSpending"
+  | "exclusionReason"
+  | "reimbursable"
+  | "needsReview"
+> {
+  const counts = cat?.countsTowardSpending ?? true;
+  return {
+    categoryId,
+    countsTowardSpending: counts,
+    exclusionReason: counts
+      ? null
+      : cat?.name.trim().toLowerCase() === "transfer"
+        ? "transfer"
+        : "investment",
+    reimbursable: false,
+    needsReview: false,
+  };
+}
+
 function TransactionFlags({ t }: { t: Transaction }) {
   const flags: string[] = [];
   if (t.pending) flags.push("Pending");
@@ -902,11 +931,10 @@ function TransactionsPageContent() {
     const cat = id === "none" ? undefined : catMap.get(id);
     await upsertTransaction(
       user.uid,
-      withUserEdit(t, {
-        categoryId: id === "none" ? null : id,
-        countsTowardSpending: cat?.countsTowardSpending ?? true,
-        needsReview: false,
-      })
+      withUserEdit(
+        t,
+        categoryAssignment(id === "none" ? null : id, cat)
+      )
     );
   }
 
@@ -1008,11 +1036,7 @@ function TransactionsPageContent() {
 
       await upsertTransaction(
         user.uid,
-        withUserEdit(tx, {
-          categoryId: newCategoryId,
-          countsTowardSpending: cat.countsTowardSpending,
-          needsReview: false,
-        })
+        withUserEdit(tx, categoryAssignment(newCategoryId, cat))
       );
       scheduleCategoryRowLinger(tx.id);
 
@@ -1031,11 +1055,7 @@ function TransactionsPageContent() {
           if (row.categoryId === newCategoryId) continue;
           await upsertTransaction(
             user.uid,
-            withUserEdit(row, {
-              categoryId: newCategoryId,
-              countsTowardSpending: cat.countsTowardSpending,
-              needsReview: false,
-            })
+            withUserEdit(row, categoryAssignment(newCategoryId, cat))
           );
           n++;
         }

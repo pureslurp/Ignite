@@ -29,6 +29,17 @@ To learn more about Next.js, take a look at the following resources:
 
 You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
 
+## Ingest API
+
+`POST /api/ingest/transactions` upserts categorized transactions for one Firebase user. `GET /api/ingest/transactions?month=YYYY-MM` returns ids, categories, and spending totals for that month. `GET /api/ingest/config` returns category names, issuer mappings, and import rules.
+
+Set these in Vercel (Preview and Production). Leave them empty in `.env.example`; do not commit real values.
+
+- `INGEST_TOKEN` — long random bearer token
+- `INGEST_UID` — Firebase Auth uid the routes read and write
+
+Both routes return 503 until those are set. They use the existing `FIREBASE_SERVICE_ACCOUNT_JSON` admin credential. Loose adoption of older CSV rows runs only when the post includes `cutoverBefore` (`YYYY-MM-DD`).
+
 ## Deploy on Vercel
 
 The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.

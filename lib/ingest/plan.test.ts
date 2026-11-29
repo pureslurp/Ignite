@@ -50,6 +50,7 @@ function row(partial: Partial<IngestRow> & Pick<IngestRow, "externalId">): Inges
     exclusionReason: null,
     reimbursable: false,
     netRefund: false,
+    needsReview: false,
     ...partial,
   };
 }
@@ -361,6 +362,55 @@ describe("ingest plan", () => {
     expect(plan.updated).toBe(1);
     expect(plan.deleteIds).toEqual(["csv-row"]);
     expect(plan.writes[0]!.externalId).toBe("plaid:1");
+    expect(plan.writes[0]!.categoryId).toBe("groceries");
+    expect(plan.writes[0]!.userEdited).toBe(true);
+  });
+
+  it("keeps a legacy CSV category and note that has no userEdited flag", () => {
+    const incoming = row({
+      externalId: "plaid:venue",
+      description: "EXAMPLE VENUE",
+      amount: 50,
+      date: "2026-10-02",
+      category: "Uncategorized",
+    });
+    const hash = dedupeHashSync({
+      date: incoming.date,
+      amount: incoming.amount,
+      description: incoming.description,
+    });
+    const csv = stored({
+      id: "csv-weddings",
+      dedupeHash: hash,
+      date: "2026-10-02",
+      amount: 50,
+      description: "EXAMPLE VENUE",
+      categoryId: "weddings",
+      notes: "Sav's cousin",
+      account: "Chase5515_Activity.csv",
+      countsTowardSpending: true,
+      exclusionReason: null,
+    });
+    const plan = planIngest(
+      {
+        source: "plaid",
+        dryRun: false,
+        createMissingCategories: false,
+        transactions: [incoming],
+      },
+      context({
+        categories: [...categories, cat("weddings", "Weddings")],
+        csvCandidates: [csv],
+      })
+    );
+    expect(plan.deleteIds).toEqual(["csv-weddings"]);
+    expect(plan.writes).toHaveLength(1);
+    expect(plan.writes[0]!.categoryId).toBe("weddings");
+    expect(plan.writes[0]!.notes).toBe("Sav's cousin");
+    expect(plan.writes[0]!.userEdited).toBe(true);
+    expect(plan.writes[0]!.exclusionReason).toBeNull();
+    expect(plan.totals.byCategory.Weddings).toBe(50);
+    expect(plan.totals.byCategory.Uncategorized).toBeUndefined();
   });
 
   it("loose-matches one CSV overlap row by account, amount, and description", () => {
@@ -377,6 +427,7 @@ describe("ingest plan", () => {
         source: "plaid",
         dryRun: true,
         createMissingCategories: false,
+        cutoverBefore: "2026-11-03",
         transactions: [
           row({
             externalId: "plaid:kroger",
@@ -393,6 +444,128 @@ describe("ingest plan", () => {
     expect(plan.updated).toBe(1);
     expect(plan.inserted).toBe(0);
     expect(plan.deleteIds).toEqual(["csv-loose"]);
+    expect(plan.writes[0]!.categoryId).toBe("groceries");
+    expect(plan.writes[0]!.userEdited).toBe(true);
+  });
+
+  it("does not loose-match two real purchases unless cutoverBefore covers the CSV row", () => {
+    const csv = stored({
+      id: "csv-starbucks",
+      date: "2026-11-01",
+      amount: 12.5,
+      description: "STARBUCKS STORE 1",
+      account: "Chase 5515",
+      dedupeHash: "different",
+    });
+    const incoming = row({
+      externalId: "plaid:starbucks",
+      date: "2026-11-03",
+      amount: 12.5,
+      description: "Starbucks",
+      account: "Chase 5515",
+      category: "Dining",
+    });
+    const withoutFlag = planIngest(
+      {
+        source: "plaid",
+        dryRun: true,
+        createMissingCategories: false,
+        transactions: [incoming],
+      },
+      context({ csvCandidates: [csv] })
+    );
+    expect(withoutFlag.inserted).toBe(1);
+    expect(withoutFlag.deleteIds).toEqual([]);
+    expect(withoutFlag.writes[0]!.categoryId).toBe("dining");
+
+    const tooEarly = planIngest(
+      {
+        source: "plaid",
+        dryRun: true,
+        createMissingCategories: false,
+        cutoverBefore: "2026-11-01",
+        transactions: [incoming],
+      },
+      context({ csvCandidates: [csv] })
+    );
+    expect(tooEarly.inserted).toBe(1);
+    expect(tooEarly.deleteIds).toEqual([]);
+
+    const duringCutover = planIngest(
+      {
+        source: "plaid",
+        dryRun: true,
+        createMissingCategories: false,
+        cutoverBefore: "2026-11-02",
+        transactions: [incoming],
+      },
+      context({ csvCandidates: [csv] })
+    );
+    expect(duringCutover.updated).toBe(1);
+    expect(duringCutover.deleteIds).toEqual(["csv-starbucks"]);
+    expect(duringCutover.writes[0]!.categoryId).toBe("groceries");
+    expect(duringCutover.writes[0]!.userEdited).toBe(true);
+  });
+
+  it("flags an explicit needsReview without dropping the category", () => {
+    const plan = planIngest(
+      {
+        source: "plaid",
+        dryRun: true,
+        createMissingCategories: false,
+        transactions: [
+          row({
+            externalId: "plaid:venmo",
+            category: "Bills",
+            confidence: "rule",
+            needsReview: true,
+            amount: 40,
+            description: "VENMO",
+          }),
+        ],
+      },
+      context()
+    );
+    expect(plan.needsReview).toBe(1);
+    expect(plan.writes[0]!.categoryId).toBe("bills");
+    expect(plan.writes[0]!.needsReview).toBe(true);
+    expect(plan.totals.byCategory.Bills).toBe(40);
+  });
+
+  it("matches a Capital One filename to a Capital One 4436 label during cutover", () => {
+    const csv = stored({
+      id: "csv-sheetz",
+      date: "2026-10-02",
+      amount: 116.08,
+      description: "SHEETZ",
+      account: "CapOne_2026-10-02_transaction_download.csv",
+      dedupeHash: "not-plaid",
+    });
+    const plan = planIngest(
+      {
+        source: "plaid",
+        dryRun: true,
+        createMissingCategories: false,
+        cutoverBefore: "2026-10-03",
+        transactions: [
+          row({
+            externalId: "plaid:sheetz",
+            date: "2026-10-02",
+            amount: 116.08,
+            description: "Sheetz",
+            account: "Capital One 4436",
+            category: "Gas",
+          }),
+        ],
+      },
+      context({
+        categories: [...categories, cat("gas", "Gas")],
+        csvCandidates: [csv],
+      })
+    );
+    expect(plan.updated).toBe(1);
+    expect(plan.deleteIds).toEqual(["csv-sheetz"]);
+    expect(plan.writes[0]!.userEdited).toBe(true);
   });
 });
 
@@ -407,6 +580,15 @@ describe("ingest request parsing", () => {
     const parsed = parseIngestRequest({ transactions });
     expect(parsed.ok).toBe(false);
     if (!parsed.ok) expect(parsed.status).toBe(413);
+  });
+
+  it("rejects a bad cutoverBefore date", () => {
+    const parsed = parseIngestRequest({
+      cutoverBefore: "October",
+      transactions: [],
+    });
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) expect(parsed.status).toBe(400);
   });
 
   it("rejects a missing external id", () => {

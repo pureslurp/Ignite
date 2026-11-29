@@ -44,12 +44,19 @@ export interface IngestRow {
   note?: string;
   netRefund: boolean;
   replacesExternalId?: string;
+  /** Bot asked for review even when a category name was sent. */
+  needsReview: boolean;
 }
 
 export interface IngestRequest {
   source: string;
   dryRun: boolean;
   createMissingCategories: boolean;
+  /**
+   * When set, loose CSV adoption runs only for legacy rows dated before this
+   * day. Exact dedupe-hash adoption stays on either way.
+   */
+  cutoverBefore?: string;
   transactions: IngestRow[];
 }
 
@@ -226,6 +233,7 @@ function parseRow(
       note: noteRaw.trim() ? noteRaw.trim().slice(0, 2000) : undefined,
       netRefund: raw.netRefund === true,
       replacesExternalId: replaces || undefined,
+      needsReview: raw.needsReview === true,
     },
   };
 }
@@ -251,6 +259,13 @@ export function parseIngestRequest(body: unknown): ParseResult {
       error: `More than ${INGEST_MAX_ROWS} transactions`,
     };
   }
+  let cutoverBefore: string | undefined;
+  if (body.cutoverBefore != null && body.cutoverBefore !== "") {
+    if (typeof body.cutoverBefore !== "string" || !isIsoDate(body.cutoverBefore.trim())) {
+      return { ok: false, status: 400, error: "cutoverBefore must be YYYY-MM-DD" };
+    }
+    cutoverBefore = body.cutoverBefore.trim();
+  }
   const transactions: IngestRow[] = [];
   for (let i = 0; i < body.transactions.length; i++) {
     const parsed = parseRow(body.transactions[i], i);
@@ -263,6 +278,7 @@ export function parseIngestRequest(body: unknown): ParseResult {
       source,
       dryRun: body.dryRun === true,
       createMissingCategories: body.createMissingCategories === true,
+      ...(cutoverBefore ? { cutoverBefore } : {}),
       transactions,
     },
   };
@@ -374,6 +390,7 @@ export function planIngest(
         : undefined;
 
     const uncertain = row.confidence?.toLowerCase() === "uncertain";
+    const needsReview = uncertain || row.needsReview;
     let categoryId: string | null = UNCATEGORIZED_ID;
     let countsTowardSpending = true;
     let exclusionReason: ExclusionReason = null;
@@ -472,6 +489,7 @@ export function planIngest(
         amount,
         description: row.description,
         account: row.account,
+        looseBefore: request.cutoverBefore,
         candidates: context.csvCandidates.filter(
           (c) => !deleted.has(c.id) && !claimedCutover.has(c.id) && c.id !== id
         ),
@@ -495,7 +513,7 @@ export function planIngest(
       externalId: row.externalId,
       source,
       ...(row.pending ? { pending: true } : {}),
-      ...(uncertain ? { needsReview: true } : {}),
+      ...(needsReview ? { needsReview: true } : {}),
       ...(reimbursable ? { reimbursable: true } : {}),
       ...(row.account ? { accountLabel: row.account } : {}),
       ...(row.merchant ? { merchant: row.merchant } : {}),
@@ -522,10 +540,12 @@ export function planIngest(
       write = carryUserEdits(base, pending);
       if (existing || cutover) updated++;
       else inserted++;
-    } else if (cutover?.userEdited) {
+    } else if (cutover) {
+      // Legacy CSV rows predate userEdited. Keep Sean's category, notes,
+      // exclusion, split, and reimbursable, and lock them against the next run.
       write = carryUserEdits(base, cutover);
       updated++;
-    } else if (existing || cutover) {
+    } else if (existing) {
       updated++;
     } else {
       inserted++;
@@ -578,6 +598,63 @@ export function planIngest(
     deleteIds: [...deleted],
     newCategories,
   };
+}
+
+export function parseMonth(month: string): { start: string; end: string } | null {
+  const match = /^(\d{4})-(\d{2})$/.exec(month.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const mo = Number(match[2]);
+  if (mo < 1 || mo > 12) return null;
+  const last = new Date(Date.UTC(year, mo, 0)).getUTCDate();
+  return {
+    start: `${match[1]}-${match[2]}-01`,
+    end: `${match[1]}-${match[2]}-${String(last).padStart(2, "0")}`,
+  };
+}
+
+export interface IngestMonthRow {
+  id: string;
+  externalId: string | null;
+  date: string;
+  amount: number;
+  categoryId: string | null;
+  category: string;
+  spending: number;
+}
+
+export function summarizeIngestMonth(
+  month: string,
+  transactions: Transaction[],
+  categories: Category[]
+): {
+  month: string;
+  transactions: IngestMonthRow[];
+  totals: { byCategory: Record<string, number>; spending: number };
+} {
+  const byCategory: Record<string, number> = {};
+  let spending = 0;
+  const rows: IngestMonthRow[] = transactions.map((t) => {
+    const category =
+      !t.categoryId || t.categoryId === UNCATEGORIZED_ID
+        ? "Uncategorized"
+        : (categories.find((c) => c.id === t.categoryId)?.name ?? "Uncategorized");
+    const amount = spendingAmountForTransaction(t);
+    if (amount !== 0) {
+      byCategory[category] = roundMoney((byCategory[category] ?? 0) + amount);
+      spending = roundMoney(spending + amount);
+    }
+    return {
+      id: t.id,
+      externalId: t.externalId ?? null,
+      date: t.date,
+      amount: t.amount,
+      categoryId: t.categoryId,
+      category,
+      spending: amount,
+    };
+  });
+  return { month, transactions: rows, totals: { byCategory, spending } };
 }
 
 export function ingestResult(plan: IngestPlan): IngestResult {

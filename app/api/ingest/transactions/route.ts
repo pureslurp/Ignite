@@ -5,8 +5,12 @@ import {
   authorizeIngest,
   readIngestEnv,
 } from "@/lib/ingest/auth";
-import { applyIngest } from "@/lib/ingest/apply";
-import { INGEST_MAX_BYTES, parseIngestRequest } from "@/lib/ingest/plan";
+import { applyIngest, readIngestMonth } from "@/lib/ingest/apply";
+import {
+  INGEST_MAX_BYTES,
+  parseIngestRequest,
+  parseMonth,
+} from "@/lib/ingest/plan";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -38,6 +42,39 @@ async function readLimitedBody(
     chunks.push(value);
   }
   return { ok: true, text: new TextDecoder().decode(Buffer.concat(chunks)) };
+}
+
+export async function GET(req: NextRequest) {
+  const auth = authorizeIngest(
+    req.headers.get("authorization"),
+    readIngestEnv()
+  );
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+  if (!allowIngestRequest(`${auth.uid}:month`)) {
+    return NextResponse.json({ error: "Too many requests" }, { status: 429 });
+  }
+  const month = req.nextUrl.searchParams.get("month") ?? "";
+  if (!parseMonth(month)) {
+    return NextResponse.json(
+      { error: "month must be YYYY-MM" },
+      { status: 400 }
+    );
+  }
+  if (!isAdminConfigured()) {
+    return NextResponse.json({ error: "Server not configured" }, { status: 503 });
+  }
+  try {
+    const result = await readIngestMonth(auth.uid, month);
+    return NextResponse.json(result);
+  } catch (err) {
+    console.error(
+      "ingest month read failed",
+      err instanceof Error ? err.message : "unknown error"
+    );
+    return NextResponse.json({ error: "Ingest failed" }, { status: 500 });
+  }
 }
 
 export async function POST(req: NextRequest) {

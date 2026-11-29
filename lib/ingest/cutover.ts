@@ -39,26 +39,57 @@ export function descriptionsSimilar(a: string, b: string): boolean {
   return inter / union >= 0.5;
 }
 
-function last4s(s: string): string[] {
-  return s.match(/\d{4}/g) ?? [];
+/** Four-digit card masks. Years and longer digit runs (dates like 20261002) are ignored. */
+function cardMasks(s: string): string[] {
+  const out: string[] = [];
+  for (const match of s.matchAll(/(?:^|\D)(\d{4})(?=\D|$)/g)) {
+    const digits = match[1]!;
+    if (/^(19|20)\d{2}$/.test(digits)) continue;
+    out.push(digits);
+  }
+  return out;
 }
 
+function institutionKey(s: string): string | null {
+  const compact = s.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  if (compact.includes("capitalone") || compact.includes("capone")) return "capitalone";
+  if (compact.includes("applecard") || compact.includes("apple")) return "apple";
+  if (compact.includes("chase")) return "chase";
+  return null;
+}
+
+/**
+ * Same account for cutover. Last-4 must agree when both sides have one.
+ * `CapOne_2026-10-02_transaction_download.csv` has no last-4, so it matches
+ * `Capital One 4436` / `CapitalOne4436` by institution alias.
+ */
 export function accountsCompatible(incoming: string, existing: string): boolean {
-  const incomingMasks = last4s(incoming);
-  const existingMasks = last4s(existing);
+  const incomingMasks = cardMasks(incoming);
+  const existingMasks = cardMasks(existing);
+  if (incomingMasks.length > 0 && existingMasks.length > 0) {
+    return incomingMasks.some((m) => existingMasks.includes(m));
+  }
   if (
-    incomingMasks.length > 0 &&
-    incomingMasks.some((m) => existingMasks.includes(m) || existing.includes(m))
+    incomingMasks.some((m) => existing.includes(m)) ||
+    existingMasks.some((m) => incoming.includes(m))
   ) {
     return true;
   }
-  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "");
-  const a = norm(incoming);
-  const b = norm(existing);
-  if (a.length >= 4 && b.length >= 4 && (a.includes(b) || b.includes(a))) {
-    return true;
-  }
-  return false;
+  const left = institutionKey(incoming);
+  const right = institutionKey(existing);
+  return left != null && left === right;
+}
+
+/** Stricter than `descriptionsSimilar`: same merchant text, not a shared first token. */
+export function descriptionsVerySimilar(a: string, b: string): boolean {
+  const compact = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const left = compact(a);
+  const right = compact(b);
+  if (left.length < 4 || right.length < 4) return false;
+  if (left === right) return true;
+  const shorter = left.length < right.length ? left : right;
+  const longer = left.length < right.length ? right : left;
+  return longer.startsWith(shorter) && shorter.length / longer.length >= 0.8;
 }
 
 export function daysApart(a: string, b: string): number {
@@ -82,8 +113,9 @@ function isoUtc(iso: string): number | null {
 
 /**
  * Match a Plaid row to a CSV import from the overlap window.
- * Exact dedupe hash wins. Otherwise one candidate within 3 days, same amount,
- * compatible account, and a similar description. Ambiguous matches are skipped.
+ * Exact dedupe hash always wins. Loose matching (3 days, amount, account,
+ * similar description) runs only when `looseBefore` is set, and only for
+ * legacy rows dated before that day. Ambiguous matches are skipped.
  */
 export function findCutoverMatch(args: {
   dedupeHash: string;
@@ -91,19 +123,27 @@ export function findCutoverMatch(args: {
   amount: number;
   description: string;
   account: string;
+  /** Exclusive upper bound. Omit to disable loose matching. */
+  looseBefore?: string;
   candidates: Transaction[];
 }): Transaction | undefined {
   const open = args.candidates.filter((c) => !c.externalId);
   const exact = open.filter((c) => c.dedupeHash && c.dedupeHash === args.dedupeHash);
   if (exact.length === 1) return exact[0];
   if (exact.length > 1) return undefined;
+  if (!args.looseBefore) return undefined;
 
   const loose = open.filter((c) => {
+    if (!(c.date < args.looseBefore!)) return false;
     if (Math.abs(Math.abs(c.amount) - Math.abs(args.amount)) > 0.009) return false;
-    if (daysApart(c.date, args.date) > 3) return false;
+    const days = daysApart(c.date, args.date);
+    if (days > 3) return false;
     const existingAccount = c.accountLabel || c.account || c.originalCsvName || "";
-    if (!accountsCompatible(args.account, existingAccount)) return false;
-    return descriptionsSimilar(args.description, c.description);
+    const accountOk = accountsCompatible(args.account, existingAccount);
+    if (accountOk && descriptionsSimilar(args.description, c.description)) return true;
+    // Same calendar day and nearly the same description, even if the filename
+    // doesn't carry a last-4 (CapOne_2026-10-02_transaction_download.csv).
+    return days === 0 && descriptionsVerySimilar(args.description, c.description);
   });
   return loose.length === 1 ? loose[0] : undefined;
 }

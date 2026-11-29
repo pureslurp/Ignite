@@ -4,7 +4,9 @@ import { ingestDocId } from "@/lib/ingest/ids";
 import {
   ingestResult,
   normalizeIngestSource,
+  parseMonth,
   planIngest,
+  summarizeIngestMonth,
   type IngestRequest,
   type IngestResult,
 } from "@/lib/ingest/plan";
@@ -169,4 +171,38 @@ export async function applyIngest(
   }
 
   return ingestResult(plan);
+}
+
+/** Ids, categories, and spending totals for one calendar month. */
+export async function readIngestMonth(uid: string, month: string) {
+  const bounds = parseMonth(month);
+  if (!bounds) {
+    throw new Error("month must be YYYY-MM");
+  }
+  const db = getAdminFirestore();
+  const user = db.collection("users").doc(uid);
+  const [txSnap, catSnap] = await Promise.all([
+    user
+      .collection("transactions")
+      .where("date", ">=", bounds.start)
+      .where("date", "<=", bounds.end)
+      .get(),
+    user.collection("categories").get(),
+  ]);
+  const categories: Category[] = catSnap.docs.map((d) => {
+    const data = d.data();
+    return {
+      id: d.id,
+      name: String(data.name ?? ""),
+      color: String(data.color ?? "#888"),
+      sortOrder: Number(data.sortOrder ?? 0),
+      countsTowardSpending: data.countsTowardSpending !== false,
+      createdAt: Number(data.createdAt ?? 0),
+      updatedAt: Number(data.updatedAt ?? 0),
+    };
+  });
+  const transactions = txSnap.docs.map((d) =>
+    txFromDoc(d.id, d.data() as Record<string, unknown>)
+  );
+  return summarizeIngestMonth(bounds.start.slice(0, 7), transactions, categories);
 }
