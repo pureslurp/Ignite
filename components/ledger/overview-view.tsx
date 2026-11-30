@@ -1,12 +1,14 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, useTransition } from "react";
 import Link from "next/link";
+import { Loader2Icon } from "lucide-react";
 import { useCategories, useTransactions } from "@/hooks/use-live-data";
 import {
   categoryDeltas,
   compareTypicalMonth,
   GAUGE_MARK,
+  indexCharges,
   oneOffTotal,
   sumCharges,
   type MonthBaseline,
@@ -42,6 +44,7 @@ export function OverviewView() {
   const [month, setMonth] = useState(today.slice(0, 7));
   const [hideOneOffs, toggleHide] = useHideOneOffs();
   const [expanded, setExpanded] = useState(false);
+  const [isPending, startTransition] = useTransition();
 
   const charges = useMemo(() => {
     if (!transactions || !categories) return undefined;
@@ -60,58 +63,68 @@ export function OverviewView() {
     return map;
   }, [categories]);
 
+  const indexed = useMemo(
+    () => (charges ? indexCharges(charges) : null),
+    [charges]
+  );
+  const likelyDuplicates = useMemo(
+    () => findLikelyDuplicates(charges ?? []),
+    [charges]
+  );
+
   const months = useMemo(() => {
     const set = new Set<string>([today.slice(0, 7)]);
-    for (const charge of charges ?? []) {
-      if (charge.amount !== 0 || charge.needsReview) set.add(charge.date.slice(0, 7));
+    for (const [key, rows] of indexed?.byMonth ?? []) {
+      if (rows.some((charge) => charge.amount !== 0 || charge.needsReview)) {
+        set.add(key);
+      }
     }
     return [...set].sort();
-  }, [charges, today]);
+  }, [indexed, today]);
 
   const parts = monthParts(month);
   const comparison = useMemo(
-    () => (charges ? compareTypicalMonth(charges, month, today) : null),
-    [charges, month, today]
+    () => (indexed ? compareTypicalMonth(indexed, month, today) : null),
+    [indexed, month, today]
   );
   const throughDay = partialCutoff(month, today);
+  const monthCharges = indexed?.byMonth.get(month) ?? [];
   const displayed = useMemo(
     () =>
-      charges
-        ? sumCharges(charges, {
-            month,
-            throughDay,
-            mode: hideOneOffs ? "typical" : "all",
-          })
-        : { total: 0, count: 0 },
-    [charges, month, throughDay, hideOneOffs]
+      sumCharges(monthCharges, {
+        month,
+        throughDay,
+        mode: hideOneOffs ? "typical" : "all",
+      }),
+    [monthCharges, month, throughDay, hideOneOffs]
   );
   const lifeEvents = useMemo(
-    () => (charges ? oneOffTotal(charges, month, throughDay) : 0),
-    [charges, month, throughDay]
+    () => oneOffTotal(monthCharges, month, throughDay),
+    [monthCharges, month, throughDay]
   );
   const categoriesShown = useMemo(
-    () => (charges ? categoryDeltas(charges, month, today, hideOneOffs) : []),
-    [charges, month, today, hideOneOffs]
+    () => (indexed ? categoryDeltas(indexed, month, today, hideOneOffs) : []),
+    [indexed, month, today, hideOneOffs]
   );
   const monthReviews = useMemo(() => {
-    return (charges ?? [])
-      .filter((charge) => charge.needsReview && charge.date.startsWith(month))
+    return monthCharges
+      .filter((charge) => charge.needsReview)
       .sort((a, b) => b.date.localeCompare(a.date));
-  }, [charges, month]);
+  }, [monthCharges]);
   const reviews = monthReviews.slice(0, 5);
   const monthDuplicates = useMemo(() => {
     const reviewIds = new Set(monthReviews.map((charge) => charge.id));
-    return findLikelyDuplicates(charges ?? []).filter(
+    return likelyDuplicates.filter(
       (item) =>
         !reviewIds.has(item.id) &&
         (item.date.startsWith(month) || item.matchDate.startsWith(month))
     );
-  }, [charges, month, monthReviews]);
+  }, [likelyDuplicates, month, monthReviews]);
   const duplicates = monthDuplicates.slice(0, 3);
   const largest = useMemo(() => {
-    return (charges ?? [])
+    return monthCharges
       .filter((charge) => {
-        if (!charge.date.startsWith(month) || charge.amount <= 0) return false;
+        if (charge.amount <= 0) return false;
         if (throughDay != null && Number(charge.date.slice(8, 10)) > throughDay) {
           return false;
         }
@@ -120,7 +133,7 @@ export function OverviewView() {
       })
       .sort((a, b) => b.amount - a.amount)
       .slice(0, 8);
-  }, [charges, month, throughDay, hideOneOffs]);
+  }, [monthCharges, throughDay, hideOneOffs]);
 
   if (!charges || !comparison) {
     return (
@@ -147,7 +160,7 @@ export function OverviewView() {
 
   const visibleCategories = expanded ? categoriesShown : categoriesShown.slice(0, 8);
   const categoryHint =
-    "The line on each bar is the average of recent months. The bar meets that line when this month matches the average, and passes it when you spend more. The change is versus last month. Click a category to see the charges.";
+    "The line on each bar is this category’s average monthly spend over the last 6 months. If those months have none of it, the line uses the last 12. The bar meets that line when this month matches the average, and passes it when you spend more. The change is versus last month. Click a category to see the charges.";
 
   const queueHint = queueCopy(monthReviews.length, monthDuplicates.length);
 
@@ -163,10 +176,18 @@ export function OverviewView() {
             months={months}
             value={month}
             onChange={(next) => {
-              setMonth(next);
-              setExpanded(false);
+              startTransition(() => {
+                setMonth(next);
+                setExpanded(false);
+              });
             }}
           />
+          {isPending ? (
+            <Loader2Icon
+              className="size-4 animate-spin text-[#A82E0A]"
+              aria-label="Loading month"
+            />
+          ) : null}
           <HideOneOffToggle
             id="overview-hide-one-offs"
             checked={hideOneOffs}
@@ -179,6 +200,10 @@ export function OverviewView() {
         <NoteBanner key={banner}>{banner}</NoteBanner>
       ))}
 
+      <div
+        aria-busy={isPending}
+        className={isPending ? "opacity-60 transition-opacity" : undefined}
+      >
       <div className="mb-5 grid grid-cols-1 gap-4 lg:grid-cols-[1.15fr_1fr]">
         <div className="relative overflow-hidden rounded-2xl border border-[rgba(22,19,16,0.1)] bg-[#FFFBF4] px-5 py-5 sm:px-6">
           <div
@@ -246,7 +271,11 @@ export function OverviewView() {
                       <span
                         className="absolute top-[-3px] bottom-[-3px] w-0.5 bg-[#161310]"
                         style={{ left: `${GAUGE_MARK}%` }}
-                        title="Recent average"
+                        title={
+                          row.averageSpan === 12
+                            ? "12-month average"
+                            : "6-month average"
+                        }
                       />
                     ) : null}
                   </span>
@@ -379,6 +408,7 @@ export function OverviewView() {
             )}
           </Panel>
         </div>
+      </div>
       </div>
     </div>
   );

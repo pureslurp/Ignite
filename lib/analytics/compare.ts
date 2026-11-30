@@ -105,26 +105,71 @@ export interface TypicalComparison {
 /** Where the recent-average mark sits on a category gauge. */
 export const GAUGE_MARK = 75;
 
-function monthHasCharges(charges: LedgerCharge[], month: string): boolean {
-  return charges.some(
-    (charge) => charge.date.startsWith(month) && charge.amount !== 0
-  );
+/** Preferred window for the category gauge, widened when that window has none of the category. */
+export const CATEGORY_AVERAGE_MONTHS = 6;
+export const CATEGORY_AVERAGE_MONTHS_MAX = 12;
+
+export interface ChargeIndex {
+  byMonth: Map<string, LedgerCharge[]>;
+}
+
+/** Group charges by calendar month so a month change does not rescan the ledger. */
+export function indexCharges(charges: LedgerCharge[]): ChargeIndex {
+  const byMonth = new Map<string, LedgerCharge[]>();
+  for (const charge of charges) {
+    const key = charge.date.slice(0, 7);
+    const bucket = byMonth.get(key);
+    if (bucket) bucket.push(charge);
+    else byMonth.set(key, [charge]);
+  }
+  return { byMonth };
+}
+
+type ChargeSource = LedgerCharge[] | ChargeIndex;
+
+function sourceIndex(source: ChargeSource): ChargeIndex {
+  return Array.isArray(source) ? indexCharges(source) : source;
+}
+
+function monthRows(index: ChargeIndex, month: string): LedgerCharge[] {
+  return index.byMonth.get(month) ?? [];
+}
+
+function sumMonth(
+  rows: LedgerCharge[],
+  options: {
+    throughDay?: number | null;
+    mode: "all" | "typical";
+    categoryId?: string;
+  }
+): { total: number; count: number } {
+  let total = 0;
+  let count = 0;
+  const throughDay = options.throughDay ?? null;
+  for (const charge of rows) {
+    if (throughDay != null && Number(charge.date.slice(8, 10)) > throughDay) continue;
+    if (options.categoryId && charge.categoryId !== options.categoryId) continue;
+    if (charge.amount === 0) continue;
+    if (options.mode === "typical" && charge.oneOff) continue;
+    total += charge.amount;
+    count += 1;
+  }
+  return { total: roundMoney(total), count };
+}
+
+function monthHasCharges(rows: LedgerCharge[]): boolean {
+  return rows.some((charge) => charge.amount !== 0);
 }
 
 /** A month of only one-offs has no typical spending, so it is not a baseline. */
-function monthHasTypical(charges: LedgerCharge[], month: string): boolean {
-  return charges.some(
-    (charge) =>
-      charge.date.startsWith(month) && charge.amount !== 0 && !charge.oneOff
-  );
+function monthHasTypical(rows: LedgerCharge[]): boolean {
+  return rows.some((charge) => charge.amount !== 0 && !charge.oneOff);
 }
 
-function fullMonthBaseline(charges: LedgerCharge[], month: string): MonthBaseline {
-  if (!monthHasCharges(charges, month)) return { month, typical: null };
-  return {
-    month,
-    typical: sumCharges(charges, { month, mode: "typical" }).total,
-  };
+function fullMonthBaseline(index: ChargeIndex, month: string): MonthBaseline {
+  const rows = monthRows(index, month);
+  if (!monthHasCharges(rows)) return { month, typical: null };
+  return { month, typical: sumMonth(rows, { mode: "typical" }).total };
 }
 
 /**
@@ -133,23 +178,17 @@ function fullMonthBaseline(charges: LedgerCharge[], month: string): MonthBaselin
  * side. The earlier months are complete.
  */
 export function compareTypicalMonth(
-  charges: LedgerCharge[],
+  source: ChargeSource,
   month: string,
   today: string
 ): TypicalComparison {
+  const index = sourceIndex(source);
   const throughDay = partialCutoff(month, today);
-  const currentTypical = sumCharges(charges, {
-    month,
-    throughDay,
-    mode: "typical",
-  }).total;
-  const currentTotal = sumCharges(charges, {
-    month,
-    throughDay,
-    mode: "all",
-  }).total;
-  const previous = fullMonthBaseline(charges, shiftMonth(month, -1));
-  const yearAgo = fullMonthBaseline(charges, shiftMonth(month, -12));
+  const currentRows = monthRows(index, month);
+  const currentTypical = sumMonth(currentRows, { throughDay, mode: "typical" }).total;
+  const currentTotal = sumMonth(currentRows, { throughDay, mode: "all" }).total;
+  const previous = fullMonthBaseline(index, shiftMonth(month, -1));
+  const yearAgo = fullMonthBaseline(index, shiftMonth(month, -12));
 
   return {
     partial: throughDay != null,
@@ -163,31 +202,90 @@ export function compareTypicalMonth(
   };
 }
 
+export interface CategoryAverageResult {
+  value: number | null;
+  /** 6 when the recent window had this category, 12 when that window was empty. */
+  span: 6 | 12 | null;
+}
+
 /**
- * Typical average for one category across up to three earlier months.
- * A month of only one-offs is skipped. A month that had other spending but
- * nothing in this category counts as zero, so a rare category does not
- * look like a monthly habit.
+ * Typical average for one category. Uses the previous 6 months that had
+ * ordinary spending. When those months have none of this category, uses the
+ * previous 12. A month of only one-offs is skipped. A month that had other
+ * spending but nothing in this category counts as zero.
  */
 export function categoryAverage(
-  charges: LedgerCharge[],
+  source: ChargeSource,
   month: string,
   categoryId: string
 ): number | null {
+  return categoryAverageResult(source, month, categoryId).value;
+}
+
+export function categoryAverageResult(
+  source: ChargeSource,
+  month: string,
+  categoryId: string
+): CategoryAverageResult {
+  return categoryAverageFrom(sourceIndex(source), month, categoryId);
+}
+
+function categorySamples(
+  index: ChargeIndex,
+  month: string,
+  categoryId: string,
+  from: number,
+  to: number
+): number[] {
   const samples: number[] = [];
-  for (let i = 1; i <= 3; i++) {
-    const candidate = shiftMonth(month, -i);
-    if (!monthHasTypical(charges, candidate)) continue;
-    samples.push(
-      sumCharges(charges, {
-        month: candidate,
-        mode: "typical",
-        categoryId,
-      }).total
-    );
+  for (let i = from; i <= to; i++) {
+    const rows = monthRows(index, shiftMonth(month, -i));
+    if (!monthHasTypical(rows)) continue;
+    samples.push(sumMonth(rows, { mode: "typical", categoryId }).total);
   }
+  return samples;
+}
+
+function meanSample(samples: number[]): number | null {
   if (samples.length === 0 || samples.every((sample) => sample === 0)) return null;
   return roundMoney(samples.reduce((sum, sample) => sum + sample, 0) / samples.length);
+}
+
+function categoryAverageFrom(
+  index: ChargeIndex,
+  month: string,
+  categoryId: string
+): CategoryAverageResult {
+  const recent = categorySamples(index, month, categoryId, 1, CATEGORY_AVERAGE_MONTHS);
+  const recentMean = meanSample(recent);
+  if (recentMean != null) return { value: recentMean, span: 6 };
+  const extended = recent.concat(
+    categorySamples(
+      index,
+      month,
+      categoryId,
+      CATEGORY_AVERAGE_MONTHS + 1,
+      CATEGORY_AVERAGE_MONTHS_MAX
+    )
+  );
+  const extendedMean = meanSample(extended);
+  if (extendedMean != null) return { value: extendedMean, span: 12 };
+  return { value: null, span: null };
+}
+
+/** True when this category had a counted charge in the previous 12 months. */
+function categoryUsedBefore(
+  index: ChargeIndex,
+  month: string,
+  categoryId: string
+): boolean {
+  for (let i = 1; i <= CATEGORY_AVERAGE_MONTHS_MAX; i++) {
+    const rows = monthRows(index, shiftMonth(month, -i));
+    for (const charge of rows) {
+      if (charge.categoryId === categoryId && charge.amount !== 0) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -206,64 +304,67 @@ export interface CategoryDelta {
   amount: number;
   /** All of last month, one-offs removed. */
   previousTypical: number;
-  /** Average the gauge mark represents. Null when this category has no recent history. */
+  /** Average the gauge mark represents. Six months, or twelve when those six have none of this category. */
   average: number | null;
+  averageSpan: 6 | 12 | null;
   /** Width of the gauge fill, 0–100. The average mark stays at {@link GAUGE_MARK}. */
   fill: number;
   delta: SpendDelta;
 }
 
 export function categoryDeltas(
-  charges: LedgerCharge[],
+  source: ChargeSource,
   month: string,
   today: string,
   hideOneOffs: boolean
 ): CategoryDelta[] {
+  const index = sourceIndex(source);
   const throughDay = partialCutoff(month, today);
-  const previousMonth = shiftMonth(month, -1);
-  const hasPrevious = monthHasCharges(charges, previousMonth);
+  const currentRows = monthRows(index, month);
+  const previousRows = monthRows(index, shiftMonth(month, -1));
+  const hasPrevious = monthHasCharges(previousRows);
   const mode = hideOneOffs ? "typical" : "all";
   const ids = new Set<string>();
-  for (const charge of charges) {
-    if (!inMonthWindow(charge.date, month, throughDay)) continue;
+  for (const charge of currentRows) {
+    if (throughDay != null && Number(charge.date.slice(8, 10)) > throughDay) continue;
     if (charge.amount === 0) continue;
     if (hideOneOffs && charge.oneOff) continue;
     ids.add(charge.categoryId);
   }
   const rows: CategoryDelta[] = [];
   for (const categoryId of ids) {
-    const sample = charges.find((charge) => charge.categoryId === categoryId);
-    const amount = sumCharges(charges, {
-      month,
-      throughDay,
-      mode,
-      categoryId,
-    }).total;
-    const currentTypical = sumCharges(charges, {
-      month,
+    const sample = currentRows.find((charge) => charge.categoryId === categoryId);
+    const amount = sumMonth(currentRows, { throughDay, mode, categoryId }).total;
+    const currentTypical = sumMonth(currentRows, {
       throughDay,
       mode: "typical",
       categoryId,
     }).total;
     const previousTypical = hasPrevious
-      ? sumCharges(charges, {
-          month: previousMonth,
-          mode: "typical",
-          categoryId,
-        }).total
+      ? sumMonth(previousRows, { mode: "typical", categoryId }).total
       : 0;
-    const average = categoryAverage(charges, month, categoryId);
+    const averageResult = categoryAverageFrom(index, month, categoryId);
+    let delta = spendDelta(currentTypical, hasPrevious ? previousTypical : null);
+    if (
+      delta.label === "new" &&
+      categoryUsedBefore(index, month, categoryId)
+    ) {
+      delta = {
+        label: formatDeltaDollars(currentTypical),
+        tone: "up",
+        amount: roundMoney(currentTypical),
+        pct: null,
+      };
+    }
     rows.push({
       categoryId,
       name: sample?.categoryName ?? "Uncategorized",
       amount,
       previousTypical,
-      average,
-      fill: gaugeFillPercent(amount, average),
-      delta: spendDelta(
-        currentTypical,
-        hasPrevious ? previousTypical : null
-      ),
+      average: averageResult.value,
+      averageSpan: averageResult.span,
+      fill: gaugeFillPercent(amount, averageResult.value),
+      delta,
     });
   }
   rows.sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name));

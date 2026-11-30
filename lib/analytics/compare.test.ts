@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { LedgerCharge } from "@/lib/analytics/charges";
 import {
   categoryAverage,
+  categoryAverageResult,
   categoryDeltas,
   compareTypicalMonth,
   gaugeFillPercent,
@@ -187,5 +188,51 @@ describe("one-off exclusion", () => {
     expect(hidden.some((row) => row.categoryId === "vehicles")).toBe(false);
     const shopping = hidden.find((row) => row.categoryId === "shopping");
     expect(shopping?.amount).toBe(900);
+  });
+
+  it("averages a category over 6 months, and reaches to 12 when those months have none", () => {
+    const recent = charge({
+      id: "w-sep",
+      date: "2026-09-14",
+      amount: 400,
+      categoryId: "weddings",
+      categoryName: "Weddings",
+    });
+    const again = charge({
+      id: "w-nov",
+      date: "2026-11-18",
+      amount: 500,
+      categoryId: "weddings",
+      categoryName: "Weddings",
+    });
+    const withRecent = categoryDeltas([...charges, recent, again], "2026-11", today, true);
+    const recentRow = withRecent.find((row) => row.categoryId === "weddings");
+    expect(recentRow?.averageSpan).toBe(6);
+    expect(recentRow?.average).toBe(200);
+    expect(recentRow?.delta.label).toBe("+$500");
+
+    const older = charge({
+      id: "w-mar",
+      date: "2026-03-12",
+      amount: 2_400,
+      categoryId: "weddings",
+      categoryName: "Weddings",
+    });
+    const withOlder = categoryDeltas([...charges, older, again], "2026-11", today, true);
+    const olderRow = withOlder.find((row) => row.categoryId === "weddings");
+    expect(olderRow?.averageSpan).toBe(12);
+    expect(olderRow?.average).toBe(800);
+    expect(olderRow?.delta.label).toBe("+$500");
+    expect(categoryAverageResult([...charges, older], "2026-11", "weddings").span).toBe(12);
+
+    const ancient = charge({
+      id: "w-old",
+      date: "2025-10-02",
+      amount: 900,
+      categoryId: "weddings",
+      categoryName: "Weddings",
+    });
+    const firstInAYear = categoryDeltas([...charges, ancient, again], "2026-11", today, true);
+    expect(firstInAYear.find((row) => row.categoryId === "weddings")?.delta.label).toBe("new");
   });
 });
