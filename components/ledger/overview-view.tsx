@@ -21,6 +21,7 @@ import { transactionHref } from "@/lib/analytics/drill";
 import { formatMoney } from "@/lib/analytics/format";
 import { localToday, monthParts, partialCutoff } from "@/lib/analytics/months";
 import { UNCATEGORIZED_ID } from "@/lib/constants";
+import { cn } from "@/lib/utils";
 import {
   DeltaText,
   Eyebrow,
@@ -44,6 +45,7 @@ export function OverviewView() {
   const [month, setMonth] = useState(today.slice(0, 7));
   const [hideOneOffs, toggleHide] = useHideOneOffs();
   const [expanded, setExpanded] = useState(false);
+  const [hoveredCategory, setHoveredCategory] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
   const charges = useMemo(() => {
@@ -144,7 +146,7 @@ export function OverviewView() {
   const banners: string[] = [];
   if (comparison.partial && comparison.throughDay) {
     banners.push(
-      `${parts.name} is still open, so this total runs through ${parts.short} ${comparison.throughDay}. Last month and ${parts.name} ${Number(parts.year) - 1} are complete months.`
+      `${parts.name} is still open, so this total runs through ${parts.short} ${comparison.throughDay}. Last month, ${parts.name} ${Number(parts.year) - 1}, and the averages are complete months.`
     );
   }
   if (!hideOneOffs && lifeEvents > 0) {
@@ -160,7 +162,7 @@ export function OverviewView() {
 
   const visibleCategories = expanded ? categoriesShown : categoriesShown.slice(0, 8);
   const categoryHint =
-    "The line on each bar is this category’s average monthly spend over the last 6 months. If those months have none of it, the line uses the last 12. The bar meets that line when this month matches the average, and passes it when you spend more. The change is versus last month. Click a category to see the charges.";
+    "The line on each bar is this category’s average monthly spend over the last 6 months. If those months have none of it, the line uses the last 12. Hover a bar to see that amount. The bar meets the line when this month matches it, and passes it when you spend more. The change is versus last month. Click a category to see the charges.";
 
   const queueHint = queueCopy(monthReviews.length, monthDuplicates.length);
 
@@ -204,7 +206,7 @@ export function OverviewView() {
         aria-busy={isPending}
         className={isPending ? "opacity-60 transition-opacity" : undefined}
       >
-      <div className="mb-5 grid grid-cols-1 gap-4 lg:grid-cols-[1.15fr_1fr]">
+      <div className="mb-5">
         <div className="relative overflow-hidden rounded-2xl border border-[rgba(22,19,16,0.1)] bg-[#FFFBF4] px-5 py-5 sm:px-6">
           <div
             aria-hidden
@@ -228,14 +230,26 @@ export function OverviewView() {
             toward spending
           </p>
         </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-1">
+        <div className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
           <ComparisonCard
-            baseline={comparison.previous}
+            title={baselineTitle(comparison.previous)}
             delta={comparison.deltaVsPrevious}
+            detail={baselineDetail(comparison.previous)}
           />
           <ComparisonCard
-            baseline={comparison.yearAgo}
+            title={baselineTitle(comparison.yearAgo)}
             delta={comparison.deltaVsYearAgo}
+            detail={baselineDetail(comparison.yearAgo)}
+          />
+          <ComparisonCard
+            title="6-month average"
+            delta={comparison.deltaVsAverage6}
+            detail={averageDetail(comparison.average6)}
+          />
+          <ComparisonCard
+            title="12-month average"
+            delta={comparison.deltaVsAverage12}
+            detail={averageDetail(comparison.average12)}
           />
         </div>
       </div>
@@ -251,7 +265,11 @@ export function OverviewView() {
                 <Link
                   key={row.categoryId}
                   href={transactionHref({ month, category: row.categoryId })}
-                  className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-1.5 border-t border-[rgba(22,19,16,0.1)] py-2 first:border-t-0 hover:bg-[rgba(214,62,15,0.04)] sm:grid-cols-[9.25rem_minmax(0,1fr)_5.75rem_5.9rem] sm:gap-2.5"
+                  className="relative grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-1.5 border-t border-[rgba(22,19,16,0.1)] py-2 first:border-t-0 hover:z-20 hover:bg-[rgba(214,62,15,0.04)] focus-visible:z-20 sm:grid-cols-[9.25rem_minmax(0,1fr)_5.75rem_5.9rem] sm:gap-2.5"
+                  onMouseEnter={() => setHoveredCategory(row.categoryId)}
+                  onMouseLeave={() => setHoveredCategory(null)}
+                  onFocus={() => setHoveredCategory(row.categoryId)}
+                  onBlur={() => setHoveredCategory(null)}
                 >
                   <span className="col-start-1 row-start-1 flex min-w-0 items-center gap-2 text-[13.5px] font-medium">
                     <span
@@ -261,22 +279,32 @@ export function OverviewView() {
                     <span className="truncate">{row.name}</span>
                   </span>
                   <span className="relative col-span-3 col-start-1 row-start-2 h-2 sm:col-span-1 sm:col-start-2 sm:row-start-1">
-                    <span className="absolute inset-0 overflow-hidden rounded-full bg-[#E8E0D2]">
-                      <span
-                        className="absolute inset-y-0 left-0 rounded-full"
-                        style={{ width: `${row.fill}%`, background: color }}
-                      />
+                    <span className="absolute inset-y-[-6px] inset-x-0">
+                      <span className="absolute inset-x-0 top-1/2 h-2 -translate-y-1/2 overflow-hidden rounded-full bg-[#E8E0D2]">
+                        <span
+                          className="absolute inset-y-0 left-0 rounded-full"
+                          style={{ width: `${row.fill}%`, background: color }}
+                        />
+                      </span>
                     </span>
                     {row.average != null ? (
-                      <span
-                        className="absolute top-[-3px] bottom-[-3px] w-0.5 bg-[#161310]"
-                        style={{ left: `${GAUGE_MARK}%` }}
-                        title={
-                          row.averageSpan === 12
-                            ? "12-month average"
-                            : "6-month average"
-                        }
-                      />
+                      <>
+                        <span
+                          className="absolute top-[-3px] bottom-[-3px] w-0.5 bg-[#161310]"
+                          style={{ left: `${GAUGE_MARK}%` }}
+                        />
+                        <span
+                          role="tooltip"
+                          className={cn(
+                            "pointer-events-none absolute bottom-[calc(100%+10px)] z-20 -translate-x-1/2 rounded-md bg-[#161310] px-2 py-1 text-[11px] font-medium whitespace-nowrap text-[#FFFBF4] transition-opacity",
+                            hoveredCategory === row.categoryId ? "opacity-100" : "opacity-0"
+                          )}
+                          style={{ left: `${GAUGE_MARK}%` }}
+                        >
+                          {row.averageSpan === 12 ? "12-month average" : "6-month average"}{" "}
+                          {formatMoney(row.average)}
+                        </span>
+                      </>
                     ) : null}
                   </span>
                   <span className="col-start-2 row-start-1 text-right text-[13.5px] font-semibold tabular-nums sm:col-start-3">
@@ -415,28 +443,41 @@ export function OverviewView() {
 }
 
 function ComparisonCard({
-  baseline,
+  title,
   delta,
+  detail,
 }: {
-  baseline: MonthBaseline;
+  title: string;
   delta: SpendDelta;
+  detail: string;
 }) {
-  const parts = monthParts(baseline.month);
   return (
     <article className="flex flex-col justify-center rounded-[14px] border border-[rgba(22,19,16,0.1)] bg-[#FFFBF4] px-4 py-4">
-      <p className="text-[12px] font-semibold text-[#7A7266]">
-        vs {parts.name} {parts.year}
-      </p>
+      <p className="text-[12px] font-semibold text-[#7A7266]">{title}</p>
       <p className="mt-1.5 text-[22px] leading-none tracking-tight">
         <DeltaText delta={delta} className="text-[22px]" />
       </p>
-      <p className="mt-1.5 text-[12.5px] text-[#7A7266]">
-        {baseline.typical == null
-          ? "No charges that month"
-          : `${formatMoney(baseline.typical)} that month`}
-      </p>
+      <p className="mt-1.5 text-[12.5px] text-[#7A7266]">{detail}</p>
     </article>
   );
+}
+
+function baselineTitle(baseline: MonthBaseline): string {
+  const parts = monthParts(baseline.month);
+  return `vs ${parts.name} ${parts.year}`;
+}
+
+function baselineDetail(baseline: MonthBaseline): string {
+  return baseline.typical == null
+    ? "No charges that month"
+    : `${formatMoney(baseline.typical)} that month`;
+}
+
+function averageDetail(average: { months: number; window: number; typical: number } | null): string {
+  if (!average) return "Not enough history";
+  const perMonth = `${formatMoney(average.typical)} per month`;
+  if (average.months < average.window) return `${perMonth} · ${average.months} months`;
+  return perMonth;
 }
 
 function queueCopy(reviewCount: number, duplicateCount: number): string {

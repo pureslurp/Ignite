@@ -83,6 +83,29 @@ describe("month comparisons", () => {
     expect(comparison.deltaVsPrevious.amount).toBe(-870);
     expect(comparison.deltaVsPrevious.tone).toBe("down");
     expect(comparison.deltaVsYearAgo.label).toBe("—");
+    expect(comparison.average6).toEqual({ months: 2, window: 6, typical: 540 });
+    expect(comparison.average12).toEqual({ months: 2, window: 12, typical: 540 });
+    expect(comparison.deltaVsAverage6.amount).toBe(-390);
+  });
+
+  it("keeps the 6-month and 12-month averages on different sets of full months", () => {
+    const older = [
+      charge({ id: "may", date: "2026-05-02", amount: 100 }),
+      charge({ id: "jun", date: "2026-06-02", amount: 100 }),
+      charge({ id: "jul", date: "2026-07-02", amount: 100 }),
+      charge({
+        id: "aug-only",
+        date: "2026-08-02",
+        amount: 5_000,
+        oneOff: true,
+        categoryId: "celebration",
+        categoryName: "Celebration",
+      }),
+      charge({ id: "apr", date: "2026-04-02", amount: 300 }),
+    ];
+    const comparison = compareTypicalMonth([...charges, ...older], "2026-11", today);
+    expect(comparison.average6).toEqual({ months: 5, window: 6, typical: 276 });
+    expect(comparison.average12).toEqual({ months: 6, window: 12, typical: 280 });
   });
 
   it("compares a closed month with the full previous month, still on typical spending", () => {

@@ -89,6 +89,14 @@ export interface MonthBaseline {
   typical: number | null;
 }
 
+export interface MonthAverage {
+  /** Months with ordinary spending that went into the average. */
+  months: number;
+  /** How far back the average looked: 6 or 12. */
+  window: 6 | 12;
+  typical: number;
+}
+
 export interface TypicalComparison {
   partial: boolean;
   throughDay: number | null;
@@ -98,8 +106,14 @@ export interface TypicalComparison {
   previous: MonthBaseline;
   /** The same month a year earlier, in full. */
   yearAgo: MonthBaseline;
+  /** Full months of typical spending over the previous 6 months. */
+  average6: MonthAverage | null;
+  /** Full months of typical spending over the previous 12 months. */
+  average12: MonthAverage | null;
   deltaVsPrevious: SpendDelta;
   deltaVsYearAgo: SpendDelta;
+  deltaVsAverage6: SpendDelta;
+  deltaVsAverage12: SpendDelta;
 }
 
 /** Where the recent-average mark sits on a category gauge. */
@@ -172,6 +186,26 @@ function fullMonthBaseline(index: ChargeIndex, month: string): MonthBaseline {
   return { month, typical: sumMonth(rows, { mode: "typical" }).total };
 }
 
+/** Average typical spending across the previous window of calendar months. */
+function trailingAverage(
+  index: ChargeIndex,
+  month: string,
+  window: 6 | 12
+): MonthAverage | null {
+  const samples: number[] = [];
+  for (let i = 1; i <= window; i++) {
+    const rows = monthRows(index, shiftMonth(month, -i));
+    if (!monthHasTypical(rows)) continue;
+    samples.push(sumMonth(rows, { mode: "typical" }).total);
+  }
+  if (samples.length === 0) return null;
+  return {
+    months: samples.length,
+    window,
+    typical: roundMoney(samples.reduce((sum, sample) => sum + sample, 0) / samples.length),
+  };
+}
+
 /**
  * Compare a month's typical spending with all of last month and with all of
  * the same month last year. An open month still stops at today on its own
@@ -189,6 +223,8 @@ export function compareTypicalMonth(
   const currentTotal = sumMonth(currentRows, { throughDay, mode: "all" }).total;
   const previous = fullMonthBaseline(index, shiftMonth(month, -1));
   const yearAgo = fullMonthBaseline(index, shiftMonth(month, -12));
+  const average6 = trailingAverage(index, month, 6);
+  const average12 = trailingAverage(index, month, 12);
 
   return {
     partial: throughDay != null,
@@ -197,8 +233,12 @@ export function compareTypicalMonth(
     currentTotal,
     previous,
     yearAgo,
+    average6,
+    average12,
     deltaVsPrevious: spendDelta(currentTypical, previous.typical),
     deltaVsYearAgo: spendDelta(currentTypical, yearAgo.typical),
+    deltaVsAverage6: spendDelta(currentTypical, average6 ? average6.typical : null),
+    deltaVsAverage12: spendDelta(currentTypical, average12 ? average12.typical : null),
   };
 }
 
