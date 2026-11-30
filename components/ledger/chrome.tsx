@@ -1,7 +1,10 @@
 "use client";
 
+import { useEffect, useId, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { SpendDelta } from "@/lib/analytics/compare";
+import { monthParts } from "@/lib/analytics/months";
 
 export function NoteBanner({ children }: { children: React.ReactNode }) {
   return (
@@ -39,6 +42,124 @@ export function HideOneOffToggle({
       />
       Hide one-off life events
     </label>
+  );
+}
+
+export function MonthStepper({
+  months,
+  value,
+  onChange,
+}: {
+  months: string[];
+  value: string;
+  onChange: (month: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const dialogId = useId();
+  const index = months.indexOf(value);
+  const parts = monthParts(value);
+  const years = new Map<string, string[]>();
+  for (const month of [...months].sort((a, b) => b.localeCompare(a))) {
+    const year = month.slice(0, 4);
+    const list = years.get(year) ?? [];
+    list.push(month);
+    years.set(year, list);
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    function onPointer(event: MouseEvent) {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("mousedown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div ref={rootRef} className="relative">
+      <div className="inline-flex items-center gap-0.5 rounded-full border border-[rgba(22,19,16,0.1)] bg-[#E8E0D2] p-[3px]">
+        <button
+          type="button"
+          aria-label="Previous month"
+          disabled={index <= 0}
+          onClick={() => {
+            const next = months[index - 1];
+            if (next) onChange(next);
+          }}
+          className="flex size-8 items-center justify-center rounded-full text-[#4C453C] hover:bg-[#FFFBF4] disabled:opacity-30"
+        >
+          <ChevronLeft className="size-4" aria-hidden />
+        </button>
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-controls={dialogId}
+          onClick={() => setOpen((current) => !current)}
+          className="rounded-full bg-[#FFFBF4] px-3 py-1.5 text-[13px] font-semibold text-[#161310] shadow-[0_1px_2px_rgba(22,19,16,0.04)]"
+        >
+          {parts.name} {parts.year}
+        </button>
+        <button
+          type="button"
+          aria-label="Next month"
+          disabled={index < 0 || index >= months.length - 1}
+          onClick={() => {
+            const next = months[index + 1];
+            if (next) onChange(next);
+          }}
+          className="flex size-8 items-center justify-center rounded-full text-[#4C453C] hover:bg-[#FFFBF4] disabled:opacity-30"
+        >
+          <ChevronRight className="size-4" aria-hidden />
+        </button>
+      </div>
+      {open ? (
+        <div
+          id={dialogId}
+          role="dialog"
+          aria-label="Choose a month"
+          className="absolute left-0 z-30 mt-2 max-h-[min(24rem,70vh)] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto rounded-2xl border border-[rgba(22,19,16,0.1)] bg-[#FFFBF4] p-3 shadow-[0_12px_40px_rgba(22,19,16,0.12)] sm:left-auto sm:right-0"
+        >
+          {[...years.entries()].map(([year, yearMonths]) => (
+            <div key={year} className="mb-3 last:mb-0">
+              <p className="mb-1.5 px-1 text-[11px] font-semibold tracking-[0.12em] text-[#7A7266] uppercase">
+                {year}
+              </p>
+              <div className="grid grid-cols-4 gap-1">
+                {[...yearMonths].sort().map((month) => {
+                  const selected = month === value;
+                  return (
+                    <button
+                      key={month}
+                      type="button"
+                      aria-current={selected ? "date" : undefined}
+                      onClick={() => {
+                        onChange(month);
+                        setOpen(false);
+                      }}
+                      className={cn(
+                        "rounded-lg px-1 py-1.5 text-[13px] font-medium text-[#4C453C] hover:bg-[#F3EEE4]",
+                        selected && "bg-[#161310] text-[#FFFBF4] hover:bg-[#161310]"
+                      )}
+                    >
+                      {monthParts(month).short}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
