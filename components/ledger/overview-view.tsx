@@ -86,8 +86,16 @@ export function OverviewView() {
 
   const parts = monthParts(month);
   const comparison = useMemo(
-    () => (indexed ? compareTypicalMonth(indexed, month, today) : null),
-    [indexed, month, today]
+    () =>
+      indexed
+        ? compareTypicalMonth(
+            indexed,
+            month,
+            today,
+            hideOneOffs ? "typical" : "all"
+          )
+        : null,
+    [indexed, month, today, hideOneOffs]
   );
   const throughDay = partialCutoff(month, today);
   const monthCharges = indexed?.byMonth.get(month) ?? [];
@@ -476,7 +484,10 @@ function baselineDetail(baseline: MonthBaseline): string {
 function averageDetail(average: { months: number; window: number; typical: number } | null): string {
   if (!average) return "Not enough history";
   const perMonth = `${formatMoney(average.typical)} per month`;
-  if (average.months < average.window) return `${perMonth} · ${average.months} months`;
+  if (average.months < average.window) {
+    const label = average.months === 1 ? "1 month" : `${average.months} months`;
+    return `${perMonth} · ${label}`;
+  }
   return perMonth;
 }
 

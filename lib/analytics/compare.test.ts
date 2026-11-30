@@ -88,6 +88,15 @@ describe("month comparisons", () => {
     expect(comparison.deltaVsAverage6.amount).toBe(-390);
   });
 
+  it("puts one-off life events back into every comparison when they are shown", () => {
+    const shown = compareTypicalMonth(charges, "2026-11", today, "all");
+    expect(shown.currentTotal).toBe(350);
+    expect(shown.previous.typical).toBe(11_020);
+    expect(shown.deltaVsPrevious.amount).toBe(350 - 11_020);
+    const hidden = compareTypicalMonth(charges, "2026-11", today, "typical");
+    expect(hidden.previous.typical).toBe(1_020);
+  });
+
   it("keeps the 6-month and 12-month averages on different sets of full months", () => {
     const older = [
       charge({ id: "may", date: "2026-05-02", amount: 100 }),
@@ -174,12 +183,12 @@ describe("one-off exclusion", () => {
     expect(oneOffTotal([withFlag], "2026-10", null)).toBe(10_000);
   });
 
-  it("compares category bars typical to typical, even when the bar shows the one-off", () => {
+  it("includes a one-off in the category comparison when life events are shown", () => {
     const shown = categoryDeltas(charges, "2026-10", today, false);
     const vehicles = shown.find((row) => row.categoryId === "vehicles");
     expect(vehicles?.amount).toBe(10_000);
     expect(vehicles?.previousTypical).toBe(0);
-    expect(vehicles?.delta.label).toBe("—");
+    expect(vehicles?.delta.label).toBe("new");
 
     const mixed = categoryDeltas(
       [
@@ -205,7 +214,33 @@ describe("one-off exclusion", () => {
     );
     const mixedVehicles = mixed.find((row) => row.categoryId === "vehicles");
     expect(mixedVehicles?.amount).toBe(10_100);
-    expect(mixedVehicles?.delta.amount).toBe(20);
+    expect(mixedVehicles?.delta.amount).toBe(10_020);
+
+    const hiddenMixed = categoryDeltas(
+      [
+        ...charges,
+        charge({
+          id: "o-typical-vehicle",
+          date: "2026-10-04",
+          amount: 100,
+          categoryId: "vehicles",
+          categoryName: "Vehicles",
+        }),
+        charge({
+          id: "s-vehicle",
+          date: "2026-09-04",
+          amount: 80,
+          categoryId: "vehicles",
+          categoryName: "Vehicles",
+        }),
+      ],
+      "2026-10",
+      today,
+      true
+    );
+    const hiddenVehicles = hiddenMixed.find((row) => row.categoryId === "vehicles");
+    expect(hiddenVehicles?.amount).toBe(100);
+    expect(hiddenVehicles?.delta.amount).toBe(20);
 
     const hidden = categoryDeltas(charges, "2026-10", today, true);
     expect(hidden.some((row) => row.categoryId === "vehicles")).toBe(false);
