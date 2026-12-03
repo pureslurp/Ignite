@@ -6,6 +6,13 @@ export interface MemoryFirestore {
   has(path: string): boolean;
   collection(name: string): MemoryCollection;
   batch(): MemoryBatch;
+  /**
+   * Run once after the next transaction callback returns and before it
+   * commits. A write inside the hook changes the read snapshot, so the
+   * callback runs again and the first attempt's writes are dropped.
+   */
+  conflictOnce(apply: () => void): void;
+  runTransaction<T>(update: (tx: MemoryTransaction) => Promise<T>): Promise<T>;
 }
 
 interface MemoryRef {
@@ -23,8 +30,9 @@ interface MemoryRef {
 
 interface MemoryQuery {
   where(field: string, op: string, value: unknown): MemoryQuery;
-  limit(n: number): { get(): Promise<MemorySnap> };
+  limit(n: number): MemoryQuery;
   get(): Promise<MemorySnap>;
+  run(): MemorySnap;
 }
 
 interface MemorySnap {
@@ -45,9 +53,28 @@ interface MemoryBatch {
   commit(): Promise<void>;
 }
 
+interface MemoryTransaction {
+  get(target: MemoryRef | MemoryQuery): Promise<
+    | {
+        id: string;
+        exists: boolean;
+        data: () => Doc | undefined;
+      }
+    | MemorySnap
+  >;
+  set(target: MemoryRef, data: Doc, opts?: { merge?: boolean }): MemoryTransaction;
+  delete(target: MemoryRef): MemoryTransaction;
+}
+
 /** In-memory subset of the admin Firestore calls the ingest writers use. */
 export function createMemoryFirestore(): MemoryFirestore {
   const store = new Map<string, Doc>();
+  let epoch = 0;
+  let pendingConflict: (() => void) | null = null;
+
+  function touch(): void {
+    epoch += 1;
+  }
 
   function ref(path: string): MemoryRef {
     const id = path.split("/").pop() ?? "";
@@ -63,6 +90,7 @@ export function createMemoryFirestore(): MemoryFirestore {
         };
       },
       async set(data, opts) {
+        touch();
         if (opts?.merge && store.has(path)) {
           store.set(path, { ...store.get(path), ...data });
         } else {
@@ -70,6 +98,7 @@ export function createMemoryFirestore(): MemoryFirestore {
         }
       },
       async delete() {
+        touch();
         store.delete(path);
       },
       collection(name: string) {
@@ -100,9 +129,10 @@ export function createMemoryFirestore(): MemoryFirestore {
 
   function query(
     path: string,
-    filters: Array<(data: Doc) => boolean>
+    filters: Array<(data: Doc) => boolean>,
+    limit?: number
   ): MemoryQuery {
-    const run = (limit?: number) => {
+    const run = () => {
       const matched = docsIn(path).filter((doc) =>
         filters.every((filter) => filter(doc.data()))
       );
@@ -121,12 +151,13 @@ export function createMemoryFirestore(): MemoryFirestore {
             return false;
           },
         ];
-        return query(path, next);
+        return query(path, next, limit);
       },
       limit(n) {
-        return { get: async () => run(n) };
+        return query(path, filters, n);
       },
       get: async () => run(),
+      run,
     };
   }
 
@@ -142,8 +173,13 @@ export function createMemoryFirestore(): MemoryFirestore {
     };
   }
 
+  function isQuery(target: MemoryRef | MemoryQuery): target is MemoryQuery {
+    return "run" in target && typeof target.run === "function" && !("path" in target);
+  }
+
   return {
     put(path, data) {
+      touch();
       store.set(path, { ...data });
     },
     get(path) {
@@ -169,6 +205,40 @@ export function createMemoryFirestore(): MemoryFirestore {
           for (const op of ops) await op();
         },
       };
+    },
+    conflictOnce(apply) {
+      pendingConflict = apply;
+    },
+    async runTransaction(update) {
+      const maxAttempts = 5;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const started = epoch;
+        const ops: Array<() => Promise<void>> = [];
+        const tx: MemoryTransaction = {
+          async get(target) {
+            if (isQuery(target)) return target.run();
+            return target.get();
+          },
+          set(target, data, opts) {
+            ops.push(() => target.set(data, opts));
+            return tx;
+          },
+          delete(target) {
+            ops.push(() => target.delete());
+            return tx;
+          },
+        };
+        const result = await update(tx);
+        if (pendingConflict) {
+          const hook = pendingConflict;
+          pendingConflict = null;
+          hook();
+        }
+        if (epoch !== started) continue;
+        for (const op of ops) await op();
+        return result;
+      }
+      throw new Error("transaction failed");
     },
   };
 }

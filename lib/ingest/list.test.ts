@@ -4,8 +4,19 @@ import {
   INGEST_LIST_CAP,
   parseIngestListQuery,
   presentIngestList,
+  type ResolvedIngestList,
 } from "@/lib/ingest/list";
 import type { Category, Transaction } from "@/types";
+
+function shown(
+  query: ResolvedIngestList,
+  transactions: Transaction[],
+  categories: Category[]
+) {
+  const listed = presentIngestList(query, transactions, categories);
+  if (!listed.ok) throw new Error(listed.error);
+  return listed.value;
+}
 
 const categories: Category[] = [
   {
@@ -143,7 +154,7 @@ describe("ingest list filters", () => {
   it("filters by month, date range, category name or id, needsReview, and q", () => {
     const month = parseIngestListQuery({ month: "2026-11" });
     if (!month.ok) throw new Error(month.error);
-    const listed = presentIngestList(month.value, rows, categories);
+    const listed = shown(month.value, rows, categories);
     expect(listed.month).toBe("2026-11");
     expect(listed.from).toBe("2026-11-01");
     expect(listed.to).toBe("2026-11-30");
@@ -154,35 +165,47 @@ describe("ingest list filters", () => {
 
     const range = parseIngestListQuery({ from: "2026-11-10", to: "2026-12-01" });
     if (!range.ok) throw new Error(range.error);
-    expect(presentIngestList(range.value, rows, categories).transactions.map((row) => row.id)).toEqual([
+    expect(shown(range.value, rows, categories).transactions.map((row) => row.id)).toEqual([
       "b",
       "c",
     ]);
-    expect(presentIngestList(range.value, rows, categories).month).toBeUndefined();
+    expect(shown(range.value, rows, categories).month).toBeUndefined();
 
     const byName = parseIngestListQuery({ month: "2026-11", category: "tickets" });
     const byId = parseIngestListQuery({ month: "2026-11", category: "Tickets" });
     if (!byName.ok || !byId.ok) throw new Error("category filter");
-    expect(presentIngestList(byName.value, rows, categories).transactions.map((row) => row.id)).toEqual([
+    expect(shown(byName.value, rows, categories).transactions.map((row) => row.id)).toEqual([
       "b",
     ]);
-    expect(presentIngestList(byId.value, rows, categories).transactions.map((row) => row.id)).toEqual([
+    expect(shown(byId.value, rows, categories).transactions.map((row) => row.id)).toEqual([
       "b",
     ]);
 
     const review = parseIngestListQuery({ month: "2026-11", needsReview: "false" });
     if (!review.ok) throw new Error(review.error);
-    expect(presentIngestList(review.value, rows, categories).transactions.map((row) => row.id)).toEqual([
+    expect(shown(review.value, rows, categories).transactions.map((row) => row.id)).toEqual([
       "a",
     ]);
 
     for (const q of ["glazers", "SEATGEEK", "amex"]) {
       const parsed = parseIngestListQuery({ month: "2026-11", q });
       if (!parsed.ok) throw new Error(parsed.error);
-      expect(presentIngestList(parsed.value, rows, categories).transactions.map((row) => row.id)).toEqual([
+      expect(shown(parsed.value, rows, categories).transactions.map((row) => row.id)).toEqual([
         "b",
       ]);
     }
+
+    const unknown = parseIngestListQuery({ month: "2026-11", category: "Not a category" });
+    if (!unknown.ok) throw new Error(unknown.error);
+    expect(presentIngestList(unknown.value, rows, categories)).toEqual({
+      ok: false,
+      error: "Unknown category",
+    });
+    const none = parseIngestListQuery({ month: "2026-11", category: "groceries", q: "no-such-note" });
+    if (!none.ok) throw new Error(none.error);
+    const empty = presentIngestList(none.value, rows, categories);
+    expect(empty.ok).toBe(true);
+    if (empty.ok) expect(empty.value.transactions).toEqual([]);
   });
 
   it("sets truncated and still totals every matching row", () => {
@@ -195,7 +218,7 @@ describe("ingest list filters", () => {
     );
     const parsed = parseIngestListQuery({ month: "2026-11" });
     if (!parsed.ok) throw new Error(parsed.error);
-    const listed = presentIngestList(parsed.value, many, categories);
+    const listed = shown(parsed.value, many, categories);
     expect(listed.truncated).toBe(true);
     expect(listed.transactions).toHaveLength(INGEST_LIST_CAP);
     expect(listed.totals.spending).toBe(INGEST_LIST_CAP + 1);

@@ -33,7 +33,10 @@ export async function GET(req: NextRequest) {
   }
   try {
     const result = await listIngestTransactions(auth.uid, parsed.value);
-    return NextResponse.json(result);
+    if (!result.ok) {
+      return NextResponse.json({ error: result.error }, { status: 400 });
+    }
+    return NextResponse.json(result.value);
   } catch (err) {
     console.error(
       "ingest month read failed",

@@ -110,17 +110,17 @@ export function parseIngestListParams(params: URLSearchParams) {
 function categoryIdSet(
   categories: Category[],
   raw: string
-): Set<string> {
+): { ok: true; ids: Set<string> } | { ok: false; error: string } {
   const trimmed = raw.trim();
   const byId = categories.find((c) => c.id === trimmed);
-  if (byId) return new Set([byId.id]);
+  if (byId) return { ok: true, ids: new Set([byId.id]) };
   const name = trimmed.toLowerCase();
   const byName = categories.filter((c) => c.name.trim().toLowerCase() === name);
-  if (byName.length > 0) return new Set(byName.map((c) => c.id));
+  if (byName.length > 0) return { ok: true, ids: new Set(byName.map((c) => c.id)) };
   if (name === "uncategorized" || trimmed === UNCATEGORIZED_ID) {
-    return new Set([UNCATEGORIZED_ID]);
+    return { ok: true, ids: new Set([UNCATEGORIZED_ID]) };
   }
-  return new Set();
+  return { ok: false, error: "Unknown category" };
 }
 
 function matchesCategory(
@@ -147,8 +147,13 @@ export function presentIngestList(
   query: ResolvedIngestList,
   transactions: Transaction[],
   categories: Category[]
-): IngestListResult {
-  const ids = query.category ? categoryIdSet(categories, query.category) : null;
+): { ok: true; value: IngestListResult } | { ok: false; error: string } {
+  let ids: Set<string> | null = null;
+  if (query.category) {
+    const resolved = categoryIdSet(categories, query.category);
+    if (!resolved.ok) return resolved;
+    ids = resolved.ids;
+  }
   const filtered = transactions.filter((t) => {
     if (t.date < query.from || t.date > query.to) return false;
     if (!matchesCategory(t, ids)) return false;
@@ -167,21 +172,24 @@ export function presentIngestList(
   );
   const truncated = summary.transactions.length > INGEST_LIST_CAP;
   return {
-    ...(query.month ? { month: query.month } : {}),
-    from: query.from,
-    to: query.to,
-    transactions: truncated
-      ? summary.transactions.slice(0, INGEST_LIST_CAP)
-      : summary.transactions,
-    totals: summary.totals,
-    truncated,
+    ok: true,
+    value: {
+      ...(query.month ? { month: query.month } : {}),
+      from: query.from,
+      to: query.to,
+      transactions: truncated
+        ? summary.transactions.slice(0, INGEST_LIST_CAP)
+        : summary.transactions,
+      totals: summary.totals,
+      truncated,
+    },
   };
 }
 
 export async function listIngestTransactions(
   uid: string,
   query: ResolvedIngestList
-): Promise<IngestListResult> {
+): Promise<{ ok: true; value: IngestListResult } | { ok: false; error: string }> {
   const user = getAdminFirestore().collection("users").doc(uid);
   const [txSnap, catSnap] = await Promise.all([
     user

@@ -3,7 +3,7 @@ import { NextRequest } from "next/server";
 import {
   createMemoryFirestore,
   type MemoryFirestore,
-} from "@/lib/ingest/memory-firestore";
+} from "@/test/memory-firestore";
 import { resetIngestRateLimit } from "@/lib/ingest/auth";
 
 let mem: MemoryFirestore;
@@ -88,5 +88,14 @@ describe("GET /api/ingest/transactions month", () => {
       exclusionReason: null,
       countsTowardSpending: true,
     });
+
+    const unknown = await GET(
+      new NextRequest(
+        "http://localhost/api/ingest/transactions?month=2026-11&category=Nope",
+        { headers: { authorization: "Bearer test-token" } }
+      )
+    );
+    expect(unknown.status).toBe(400);
+    expect(await unknown.json()).toEqual({ error: "Unknown category" });
   });
 });

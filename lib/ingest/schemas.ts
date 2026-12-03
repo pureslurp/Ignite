@@ -9,10 +9,15 @@ const exclusionSchema = z.enum([
   "card_payment",
 ]);
 
+const hexColorSchema = z
+  .string()
+  .trim()
+  .regex(/^#[0-9a-fA-F]{6}$/, "color must be #rrggbb");
+
 export const createCategorySchema = z
   .object({
     name: z.string().trim().min(1, "name is required").max(100),
-    color: z.string().trim().min(1).max(32).optional(),
+    color: hexColorSchema.optional(),
     countsTowardSpending: z.boolean().optional(),
     dryRun: z.boolean().optional(),
   })
@@ -21,7 +26,7 @@ export const createCategorySchema = z
 export const updateCategorySchema = z
   .object({
     name: z.string().trim().min(1, "name is required").max(100).optional(),
-    color: z.string().trim().min(1).max(32).optional(),
+    color: hexColorSchema.optional(),
     countsTowardSpending: z.boolean().optional(),
     dryRun: z.boolean().optional(),
   })

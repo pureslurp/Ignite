@@ -35,8 +35,13 @@ describe("MCP /api/mcp", () => {
       })
     );
     expect(missing.status).toBe(401);
-    const missingText = await missing.text();
-    expect(missingText).not.toContain("test-token");
+    expect(missing.headers.get("www-authenticate")).toBe("Bearer");
+    const missingBody = await missing.json();
+    expect(missingBody.error).toBe("No authorization provided");
+    expect(JSON.stringify(missingBody)).not.toContain("resource_metadata");
+    expect(JSON.stringify(missingBody)).not.toContain("oauth-protected-resource");
+    expect(missing.headers.get("www-authenticate")).not.toContain("resource_metadata");
+    expect(missing.headers.get("www-authenticate")).not.toContain("test-token");
 
     const wrong = await GET(
       new Request("http://localhost/api/mcp", {
@@ -45,8 +50,13 @@ describe("MCP /api/mcp", () => {
       })
     );
     expect(wrong.status).toBe(401);
-    const wrongText = await wrong.text();
-    expect(wrongText).not.toContain("wrong-token");
-    expect(wrongText).not.toContain("test-token");
+    expect(wrong.headers.get("www-authenticate")).toBe("Bearer");
+    const wrongBody = await wrong.json();
+    expect(wrongBody.error).toBe("Invalid token");
+    expect(wrongBody.error).not.toBe("No authorization provided");
+    expect(JSON.stringify(wrongBody)).not.toContain("wrong-token");
+    expect(JSON.stringify(wrongBody)).not.toContain("test-token");
+    expect(JSON.stringify(wrongBody)).not.toContain("resource_metadata");
+    expect(wrong.headers.get("www-authenticate")).not.toContain("oauth-protected-resource");
   });
 });

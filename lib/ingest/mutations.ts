@@ -1,9 +1,14 @@
+import type { Transaction as FirestoreTransaction } from "firebase-admin/firestore";
 import { getAdminFirestore } from "@/lib/firebase/admin";
 import { UNCATEGORIZED_ID } from "@/lib/constants";
 import { loadCategories, type IngestOutcome } from "@/lib/ingest/catalog";
 import { toIngestMonthRow, type IngestMonthRow } from "@/lib/ingest/plan";
 import type { UpdateTransactionInput } from "@/lib/ingest/schemas";
-import { commitApiWrite, type MutationOptions } from "@/lib/ingest/write";
+import {
+  apiWriteData,
+  type ApiWriteKind,
+  type MutationOptions,
+} from "@/lib/ingest/write";
 import { stripSplitFromTransaction } from "@/lib/spending-amount";
 import { txFromDoc, transactionToFirestoreData } from "@/lib/sync/transaction-record";
 import type { Category, ExclusionReason, Transaction } from "@/types";
@@ -43,11 +48,15 @@ export function resolveCategoryRef(
 
 /**
  * Recategorizing follows the app: the row takes the category's spending flag
- * and a non-spending category sets exclusion. Explicit patch fields win.
+ * and a non-spending category sets exclusion. Explicit user exclusions
+ * (user_excluded, card_payment, reimbursable) stay unless the body sets them.
+ * Explicit patch fields still win after this.
  */
 function categoryAssignment(
+  existing: Transaction,
   categoryId: string,
-  cat: Category | undefined
+  cat: Category | undefined,
+  patch: UpdateTransactionInput
 ): Pick<
   Transaction,
   | "categoryId"
@@ -55,7 +64,6 @@ function categoryAssignment(
   | "exclusionReason"
   | "reimbursable"
   | "needsReview"
-  | "categorySource"
 > {
   const counts = cat?.countsTowardSpending ?? true;
   const exclusionReason: ExclusionReason = counts
@@ -63,14 +71,54 @@ function categoryAssignment(
     : cat?.name.trim().toLowerCase() === "transfer"
       ? "transfer"
       : "investment";
-  return {
+  let assigned: Pick<
+    Transaction,
+    | "categoryId"
+    | "countsTowardSpending"
+    | "exclusionReason"
+    | "reimbursable"
+    | "needsReview"
+  > = {
     categoryId,
     countsTowardSpending: counts,
     exclusionReason,
     reimbursable: false,
     needsReview: false,
-    categorySource: "user",
   };
+  const keepReason =
+    patch.exclusionReason === undefined &&
+    (existing.exclusionReason === "user_excluded" ||
+      existing.exclusionReason === "card_payment");
+  if (keepReason) {
+    assigned = {
+      ...assigned,
+      exclusionReason: existing.exclusionReason,
+      countsTowardSpending: false,
+    };
+  }
+  if (patch.reimbursable === undefined && existing.reimbursable === true) {
+    assigned = { ...assigned, reimbursable: true };
+    if (
+      patch.exclusionReason === undefined &&
+      existing.exclusionReason === "reimbursable"
+    ) {
+      assigned = {
+        ...assigned,
+        exclusionReason: "reimbursable",
+        countsTowardSpending: false,
+      };
+    }
+  }
+  return assigned;
+}
+
+function categoryOrExclusionChanged(existing: Transaction, next: Transaction): boolean {
+  return (
+    next.categoryId !== existing.categoryId ||
+    next.exclusionReason !== existing.exclusionReason ||
+    (next.reimbursable === true) !== (existing.reimbursable === true) ||
+    next.countsTowardSpending !== existing.countsTowardSpending
+  );
 }
 
 export function applyTransactionPatch(
@@ -83,7 +131,10 @@ export function applyTransactionPatch(
   if (patch.category !== undefined) {
     const resolved = resolveCategoryRef(categories, patch.category);
     if (!resolved.ok) return resolved;
-    next = { ...next, ...categoryAssignment(resolved.categoryId, resolved.category) };
+    next = {
+      ...next,
+      ...categoryAssignment(existing, resolved.categoryId, resolved.category, patch),
+    };
   }
   if (patch.exclusionReason !== undefined) {
     next.exclusionReason = patch.exclusionReason;
@@ -106,12 +157,11 @@ export function applyTransactionPatch(
   if (next.countsTowardSpending === false) {
     next = stripSplitFromTransaction(next);
   }
-  next = {
-    ...next,
-    userEdited: true,
-    categorySource: "user",
-    updatedAt: now,
-  };
+  if (categoryOrExclusionChanged(existing, next)) {
+    next.categorySource = "user";
+  }
+  next.userEdited = true;
+  next.updatedAt = now;
   return { ok: true, next };
 }
 
@@ -121,26 +171,48 @@ function txCollection(uid: string) {
 
 async function findTransaction(
   uid: string,
-  id: string
+  id: string,
+  tx: FirestoreTransaction
 ): Promise<
   | { ok: true; tx: Transaction }
   | { ok: false; status: 404 | 409; error: string }
 > {
   const col = txCollection(uid);
-  const direct = await col.doc(id).get();
+  const direct = await tx.get(col.doc(id));
   if (direct.exists) {
     return {
       ok: true,
       tx: txFromDoc(direct.id, direct.data() as Record<string, unknown>),
     };
   }
-  const matches = await col.where("externalId", "==", id).limit(2).get();
+  const matches = await tx.get(col.where("externalId", "==", id).limit(2));
   if (matches.empty) return { ok: false, status: 404, error: "Not found" };
   if (matches.size > 1) {
     return { ok: false, status: 409, error: "Multiple transactions match that id" };
   }
   const doc = matches.docs[0]!;
   return { ok: true, tx: txFromDoc(doc.id, doc.data() as Record<string, unknown>) };
+}
+
+function writeMutation(
+  tx: FirestoreTransaction,
+  uid: string,
+  kind: ApiWriteKind,
+  id: string,
+  now: number,
+  options: MutationOptions,
+  apply: (tx: FirestoreTransaction) => void
+): void {
+  apply(tx);
+  tx.set(
+    getAdminFirestore()
+      .collection("users")
+      .doc(uid)
+      .collection("integrations")
+      .doc("api_writes"),
+    apiWriteData(options.source, kind, id, now),
+    { merge: true }
+  );
 }
 
 function patchTouches(input: UpdateTransactionInput): boolean {
@@ -179,54 +251,53 @@ export async function updateTransaction(
   }
   const now = options.now ?? Date.now();
   const dryRun = input.dryRun === true;
-  const found = await findTransaction(uid, parsedId.id);
-  if (!found.ok) {
-    return { ok: false, status: found.status, body: { error: found.error } };
-  }
   const categories = await loadCategories(uid);
-  const before = toIngestMonthRow(found.tx, categories);
-  if (found.tx.userEdited === true && input.force !== true) {
+  // Read, userEdited check, and write share one transaction so an in-app
+  // edit that lands before commit is retried against, not overwritten.
+  return getAdminFirestore().runTransaction(async (tx) => {
+    const found = await findTransaction(uid, parsedId.id, tx);
+    if (!found.ok) {
+      return { ok: false as const, status: found.status, body: { error: found.error } };
+    }
+    const before = toIngestMonthRow(found.tx, categories);
+    if (found.tx.userEdited === true && input.force !== true) {
+      return {
+        ok: false as const,
+        status: 409 as const,
+        body: {
+          error: "Transaction was edited by the user",
+          id: found.tx.id,
+          dryRun,
+          skippedUserEdited: true,
+          before,
+        },
+      };
+    }
+    const applied = applyTransactionPatch(found.tx, input, categories, now);
+    if (!applied.ok) {
+      return { ok: false as const, status: 400 as const, body: { error: applied.error } };
+    }
+    if (!dryRun) {
+      const docId = found.tx.id;
+      writeMutation(tx, uid, "update_transaction", docId, now, options, (transaction) => {
+        transaction.set(
+          txCollection(uid).doc(docId),
+          transactionToFirestoreData(applied.next)
+        );
+      });
+    }
     return {
-      ok: false,
-      status: 409,
+      ok: true as const,
+      status: 200 as const,
       body: {
-        error: "Transaction was edited by the user",
         id: found.tx.id,
         dryRun,
-        skippedUserEdited: true,
+        skippedUserEdited: false,
         before,
+        after: toIngestMonthRow(applied.next, categories),
       },
     };
-  }
-  const applied = applyTransactionPatch(found.tx, input, categories, now);
-  if (!applied.ok) {
-    return { ok: false, status: 400, body: { error: applied.error } };
-  }
-  await commitApiWrite(
-    uid,
-    options.source,
-    "update_transaction",
-    found.tx.id,
-    dryRun,
-    now,
-    (batch, user) => {
-      batch.set(
-        user.collection("transactions").doc(found.tx.id),
-        transactionToFirestoreData(applied.next)
-      );
-    }
-  );
-  return {
-    ok: true,
-    status: 200,
-    body: {
-      id: found.tx.id,
-      dryRun,
-      skippedUserEdited: false,
-      before,
-      after: toIngestMonthRow(applied.next, categories),
-    },
-  };
+  });
 }
 
 export async function deleteTransaction(
@@ -241,45 +312,42 @@ export async function deleteTransaction(
   }
   const now = options.now ?? Date.now();
   const dryRun = input.dryRun === true;
-  const found = await findTransaction(uid, parsedId.id);
-  if (!found.ok) {
-    return { ok: false, status: found.status, body: { error: found.error } };
-  }
   const categories = await loadCategories(uid);
-  const before = toIngestMonthRow(found.tx, categories);
-  if (found.tx.userEdited === true && input.force !== true) {
+  return getAdminFirestore().runTransaction(async (tx) => {
+    const found = await findTransaction(uid, parsedId.id, tx);
+    if (!found.ok) {
+      return { ok: false as const, status: found.status, body: { error: found.error } };
+    }
+    const before = toIngestMonthRow(found.tx, categories);
+    if (found.tx.userEdited === true && input.force !== true) {
+      return {
+        ok: false as const,
+        status: 409 as const,
+        body: {
+          error: "Transaction was edited by the user",
+          id: found.tx.id,
+          dryRun,
+          skippedUserEdited: true,
+          before,
+        },
+      };
+    }
+    if (!dryRun) {
+      const docId = found.tx.id;
+      writeMutation(tx, uid, "delete_transaction", docId, now, options, (transaction) => {
+        transaction.delete(txCollection(uid).doc(docId));
+      });
+    }
     return {
-      ok: false,
-      status: 409,
+      ok: true as const,
+      status: 200 as const,
       body: {
-        error: "Transaction was edited by the user",
         id: found.tx.id,
         dryRun,
-        skippedUserEdited: true,
+        skippedUserEdited: false,
+        deleted: true as const,
         before,
       },
     };
-  }
-  await commitApiWrite(
-    uid,
-    options.source,
-    "delete_transaction",
-    found.tx.id,
-    dryRun,
-    now,
-    (batch, user) => {
-      batch.delete(user.collection("transactions").doc(found.tx.id));
-    }
-  );
-  return {
-    ok: true,
-    status: 200,
-    body: {
-      id: found.tx.id,
-      dryRun,
-      skippedUserEdited: false,
-      deleted: true,
-      before,
-    },
-  };
+  });
 }

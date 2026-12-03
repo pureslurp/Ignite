@@ -18,6 +18,22 @@ export interface MutationOptions {
   createId?: () => string;
 }
 
+/** Audit stub for integrations/api_writes. No request body and no token. */
+export function apiWriteData(
+  source: ApiWriteSource,
+  kind: ApiWriteKind,
+  id: string,
+  now: number
+): {
+  updatedAt: number;
+  kind: ApiWriteKind;
+  id: string;
+  dryRun: false;
+  source: ApiWriteSource;
+} {
+  return { updatedAt: now, kind, id, dryRun: false, source };
+}
+
 /**
  * Apply one user-scoped write plus a short audit stub. dryRun skips both.
  * The stub lives on integrations/api_writes (admin-only). It never includes
@@ -39,13 +55,7 @@ export async function commitApiWrite(
   apply(batch, user);
   batch.set(
     user.collection("integrations").doc("api_writes"),
-    {
-      updatedAt: now,
-      kind,
-      id,
-      dryRun: false,
-      source,
-    },
+    apiWriteData(source, kind, id, now),
     { merge: true }
   );
   await batch.commit();

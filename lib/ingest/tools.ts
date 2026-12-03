@@ -95,13 +95,19 @@ export function registerIngestTools(server: McpServer): void {
     {
       title: "List transactions",
       description:
-        "Transactions for month=YYYY-MM or an inclusive from/to date range. Optional category (name or id), needsReview, and q. At most 500 rows; totals cover every match.",
+        "Transactions for month=YYYY-MM or an inclusive from/to date range. Optional category (name or id; unknown is an error), needsReview, and q. At most 500 rows; totals cover every match.",
       inputSchema: listTransactionsSchema,
     },
     async (args, ctx) => {
       const parsed = parseIngestListQuery(args);
       if (!parsed.ok) return toolJson({ error: parsed.error }, true);
-      return guarded(ctx, (uid) => listIngestTransactions(uid, parsed.value));
+      return guarded(ctx, async (uid) => {
+        const listed = await listIngestTransactions(uid, parsed.value);
+        if (!listed.ok) {
+          return { ok: false as const, status: 400 as const, body: { error: listed.error } };
+        }
+        return listed.value;
+      });
     }
   );
 
@@ -116,7 +122,13 @@ export function registerIngestTools(server: McpServer): void {
     async (args, ctx) => {
       const parsed = parseIngestListQuery(args);
       if (!parsed.ok) return toolJson({ error: parsed.error }, true);
-      return guarded(ctx, (uid) => listIngestTransactions(uid, parsed.value));
+      return guarded(ctx, async (uid) => {
+        const listed = await listIngestTransactions(uid, parsed.value);
+        if (!listed.ok) {
+          return { ok: false as const, status: 400 as const, body: { error: listed.error } };
+        }
+        return listed.value;
+      });
     }
   );
 
@@ -151,7 +163,7 @@ export function registerIngestTools(server: McpServer): void {
     {
       title: "Create category",
       description:
-        "Create a category. Name must be unique. Defaults color #0ea5e9 and countsTowardSpending true. dryRun does not write.",
+        "Create a category. Name must be unique. Color, if set, must be #rrggbb; the default is #0ea5e9. countsTowardSpending defaults to true. dryRun does not write.",
       inputSchema: createCategorySchema,
     },
     async (args, ctx) =>
@@ -163,7 +175,7 @@ export function registerIngestTools(server: McpServer): void {
     {
       title: "Update category",
       description:
-        "Rename, recolor, or change countsTowardSpending. Does not rewrite existing transactions. Cannot rename Uncategorized. dryRun does not write.",
+        "Rename, recolor, or change countsTowardSpending. Color must be #rrggbb. Does not rewrite existing transactions. Cannot rename Uncategorized or change its countsTowardSpending. dryRun does not write.",
       inputSchema: updateCategorySchema.extend(idSchema.shape).strict(),
     },
     async (args, ctx) =>
@@ -217,7 +229,7 @@ export function registerIngestTools(server: McpServer): void {
     {
       title: "Update transaction",
       description:
-        "Patch one transaction by Firestore id or externalId. Sets userEdited. A userEdited row is skipped (409) unless force is true. dryRun does not write.",
+        "Patch one transaction by Firestore id or externalId. Any successful edit sets userEdited. categorySource becomes user only when the category or an exclusion changes (exclusionReason, reimbursable, or countsTowardSpending from the category); a notes-only edit leaves categorySource as it was. A category change keeps an explicit exclusion (user_excluded, card_payment, or reimbursable) unless the body sets exclusionReason or reimbursable. A userEdited row is skipped unless force is true. dryRun does not write.",
       inputSchema: updateTransactionSchema.extend(idSchema.shape).strict(),
     },
     async (args, ctx) =>

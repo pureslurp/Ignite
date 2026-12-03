@@ -1,8 +1,7 @@
 import type { AuthInfo } from "@modelcontextprotocol/server";
-import { createMcpHandler, withMcpAuth } from "mcp-handler";
+import { createMcpHandler } from "mcp-handler";
 import {
   allowIngestRequest,
-  authorizeIngest,
   readIngestEnv,
   tokenMatches,
 } from "@/lib/ingest/auth";
@@ -27,33 +26,35 @@ const handler = createMcpHandler(
   }
 );
 
-const verifyToken = async (
-  _req: Request,
-  bearerToken?: string
-): Promise<AuthInfo | undefined> => {
-  const env = readIngestEnv();
-  if (!env.token || !env.uid || !bearerToken) return undefined;
-  if (!tokenMatches(bearerToken, env.token)) return undefined;
-  return {
-    token: bearerToken,
-    scopes: [],
-    clientId: env.uid,
-    extra: { uid: env.uid },
-  };
-};
-
-const authHandler = withMcpAuth(handler, verifyToken, { required: true });
+function mcpUnauthorized(error: string): Response {
+  return Response.json(
+    { error },
+    {
+      status: 401,
+      headers: { "WWW-Authenticate": "Bearer" },
+    }
+  );
+}
 
 async function handleMcp(req: Request): Promise<Response> {
   const env = readIngestEnv();
   if (!env.token || !env.uid) {
     return Response.json({ error: "Ingest is not configured" }, { status: 503 });
   }
-  const auth = authorizeIngest(req.headers.get("authorization"), env);
-  if (auth.ok && !allowIngestRequest(`${auth.uid}:mcp`, Date.now(), MCP_RATE_LIMIT)) {
+  const match = req.headers.get("authorization")?.match(/^Bearer\s+(\S+)\s*$/i);
+  const provided = match?.[1];
+  if (!provided) return mcpUnauthorized("No authorization provided");
+  if (!tokenMatches(provided, env.token)) return mcpUnauthorized("Invalid token");
+  if (!allowIngestRequest(`${env.uid}:mcp`, Date.now(), MCP_RATE_LIMIT)) {
     return Response.json({ error: "Too many requests" }, { status: 429 });
   }
-  return authHandler(req);
+  (req as Request & { auth?: AuthInfo }).auth = {
+    token: provided,
+    scopes: [],
+    clientId: env.uid,
+    extra: { uid: env.uid },
+  };
+  return handler(req);
 }
 
 export { handleMcp as GET, handleMcp as POST };

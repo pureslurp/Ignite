@@ -163,7 +163,9 @@ export async function readIngestMonth(uid: string, month: string) {
   if (!parsed.ok) {
     throw new Error("month must be YYYY-MM");
   }
-  return listIngestTransactions(uid, parsed.value);
+  const listed = await listIngestTransactions(uid, parsed.value);
+  if (!listed.ok) throw new Error(listed.error);
+  return listed.value;
 }
 
 /** Typical-vs-total rollup for an inclusive YYYY-MM range. */

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createMemoryFirestore,
   type MemoryFirestore,
-} from "@/lib/ingest/memory-firestore";
+} from "@/test/memory-firestore";
 
 let mem: MemoryFirestore;
 
@@ -121,14 +121,15 @@ describe("transaction mutations", () => {
     expect(forced.ok).toBe(true);
     if (forced.ok) {
       expect(forced.body.id).toBe("posted");
-      expect(forced.body.after?.categorySource).toBe("user");
+      expect(forced.body.after?.categorySource).toBeNull();
       expect(forced.body.after?.userEdited).toBe(true);
       expect(forced.body.after?.needsReview).toBe(false);
     }
     expect(mem.get(`users/${uid}/transactions/posted`)).toMatchObject({
       userEdited: true,
-      categorySource: "user",
+      categorySource: null,
       notes: "deduped",
+      categoryId: "gas",
       updatedAt: 70,
     });
 
@@ -141,6 +142,184 @@ describe("transaction mutations", () => {
     expect(unknown.ok).toBe(false);
     if (!unknown.ok) expect(unknown.status).toBe(400);
     expect(mem.get(`users/${uid}/transactions/open`)?.categoryId).toBe("gas");
+  });
+
+  it("sets categorySource only when the category or an exclusion changes", async () => {
+    const { updateTransaction } = await import("@/lib/ingest/mutations");
+    mem.put(`users/${uid}/categories/dining`, {
+      name: "Dining",
+      color: "#f97316",
+      sortOrder: 1,
+      countsTowardSpending: true,
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    seedTx("noted", { categorySource: "bot", notes: "keep" });
+    const notes = await updateTransaction(
+      uid,
+      "noted",
+      { notes: "edited note" },
+      { source: "rest", now: 10 }
+    );
+    expect(notes.ok).toBe(true);
+    if (notes.ok) {
+      expect(notes.body.after?.userEdited).toBe(true);
+      expect(notes.body.after?.categorySource).toBe("bot");
+      expect(notes.body.after?.notes).toBe("edited note");
+    }
+    expect(mem.get(`users/${uid}/transactions/noted`)).toMatchObject({
+      userEdited: true,
+      categorySource: "bot",
+      notes: "edited note",
+    });
+
+    const moved = await updateTransaction(
+      uid,
+      "noted",
+      { category: "Dining", force: true },
+      { source: "rest", now: 11 }
+    );
+    expect(moved.ok).toBe(true);
+    if (moved.ok) {
+      expect(moved.body.after?.category).toBe("Dining");
+      expect(moved.body.after?.categorySource).toBe("user");
+    }
+  });
+
+  it("keeps explicit exclusions when the category changes", async () => {
+    const { updateTransaction } = await import("@/lib/ingest/mutations");
+    mem.put(`users/${uid}/categories/dining`, {
+      name: "Dining",
+      color: "#f97316",
+      sortOrder: 1,
+      countsTowardSpending: true,
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    seedTx("card", {
+      exclusionReason: "card_payment",
+      countsTowardSpending: false,
+      categorySource: "bot",
+    });
+    seedTx("reimb", {
+      reimbursable: true,
+      exclusionReason: "reimbursable",
+      countsTowardSpending: false,
+      categorySource: "rule",
+    });
+
+    const card = await updateTransaction(
+      uid,
+      "card",
+      { category: "Dining" },
+      { source: "rest", now: 12 }
+    );
+    expect(card.ok).toBe(true);
+    if (card.ok) {
+      expect(card.body.after?.categoryId).toBe("dining");
+      expect(card.body.after?.exclusionReason).toBe("card_payment");
+      expect(card.body.after?.countsTowardSpending).toBe(false);
+      expect(card.body.after?.categorySource).toBe("user");
+    }
+
+    const cleared = await updateTransaction(
+      uid,
+      "card",
+      { category: "Gas", exclusionReason: null, force: true },
+      { source: "rest", now: 13 }
+    );
+    expect(cleared.ok).toBe(true);
+    if (cleared.ok) {
+      expect(cleared.body.after?.exclusionReason).toBeNull();
+      expect(cleared.body.after?.countsTowardSpending).toBe(true);
+    }
+
+    const reimb = await updateTransaction(
+      uid,
+      "reimb",
+      { category: "Transfer" },
+      { source: "rest", now: 14 }
+    );
+    expect(reimb.ok).toBe(true);
+    if (reimb.ok) {
+      expect(reimb.body.after?.category).toBe("Transfer");
+      expect(reimb.body.after?.reimbursable).toBe(true);
+      expect(reimb.body.after?.exclusionReason).toBe("reimbursable");
+      expect(reimb.body.after?.countsTowardSpending).toBe(false);
+      expect(reimb.body.after?.categorySource).toBe("user");
+    }
+  });
+
+  it("does not clobber an in-app edit that lands during the write", async () => {
+    const { updateTransaction, deleteTransaction } = await import("@/lib/ingest/mutations");
+    mem.conflictOnce(() => {
+      const current = mem.get(`users/${uid}/transactions/open`);
+      if (!current) throw new Error("missing open row");
+      mem.put(`users/${uid}/transactions/open`, {
+        ...current,
+        userEdited: true,
+        notes: "from the app",
+        categorySource: "user",
+      });
+    });
+    const skipped = await updateTransaction(
+      uid,
+      "open",
+      { notes: "from api" },
+      { source: "rest", now: 20 }
+    );
+    expect(skipped.ok).toBe(false);
+    if (!skipped.ok) expect(skipped.body.skippedUserEdited).toBe(true);
+    expect(mem.get(`users/${uid}/transactions/open`)).toMatchObject({
+      notes: "from the app",
+      userEdited: true,
+      categoryId: "gas",
+    });
+    expect(mem.has(`users/${uid}/integrations/api_writes`)).toBe(false);
+
+    mem.conflictOnce(() => {
+      const current = mem.get(`users/${uid}/transactions/posted`);
+      if (!current) throw new Error("missing posted row");
+      mem.put(`users/${uid}/transactions/posted`, {
+        ...current,
+        amount: 99,
+        pending: true,
+      });
+    });
+    const retried = await updateTransaction(
+      uid,
+      "posted",
+      { notes: "kept amount" },
+      { source: "rest", now: 21 }
+    );
+    expect(retried.ok).toBe(true);
+    expect(mem.get(`users/${uid}/transactions/posted`)).toMatchObject({
+      amount: 99,
+      pending: true,
+      notes: "kept amount",
+      userEdited: true,
+    });
+
+    seedTx("plain");
+    mem.conflictOnce(() => {
+      const current = mem.get(`users/${uid}/transactions/plain`);
+      if (!current) throw new Error("missing plain row");
+      mem.put(`users/${uid}/transactions/plain`, {
+        ...current,
+        userEdited: true,
+        notes: "still the app",
+      });
+    });
+    const refused = await deleteTransaction(
+      uid,
+      "plain",
+      { force: false },
+      { source: "rest", now: 22 }
+    );
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.body.skippedUserEdited).toBe(true);
+    expect(mem.has(`users/${uid}/transactions/plain`)).toBe(true);
+    expect(mem.get(`users/${uid}/transactions/plain`)?.notes).toBe("still the app");
   });
 
   it("refuses to delete a user edit unless force is set", async () => {

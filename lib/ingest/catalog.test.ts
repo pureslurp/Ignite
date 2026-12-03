@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createMemoryFirestore,
   type MemoryFirestore,
-} from "@/lib/ingest/memory-firestore";
+} from "@/test/memory-firestore";
 
 let mem: MemoryFirestore;
 
@@ -138,6 +138,50 @@ describe("catalog writes", () => {
       color: "#abcdef",
       countsTowardSpending: false,
     });
+
+    const badColor = await createCategory(
+      uid,
+      { name: "Paint", color: "#abc" },
+      { source: "rest", now: 42, createId: () => "paint" }
+    );
+    expect(badColor.ok).toBe(false);
+    if (!badColor.ok) expect(badColor.body.error).toBe("color must be #rrggbb");
+    expect(mem.has(`users/${uid}/categories/paint`)).toBe(false);
+
+    const badPatch = await updateCategory(
+      uid,
+      "dobi",
+      { color: "blue" },
+      { source: "rest", now: 43 }
+    );
+    expect(badPatch.ok).toBe(false);
+    if (!badPatch.ok) expect(badPatch.body.error).toBe("color must be #rrggbb");
+    expect(mem.get(`users/${uid}/categories/dobi`)?.color).toBe("#abcdef");
+
+    const upper = await updateCategory(
+      uid,
+      "dobi",
+      { color: "#AABBCC" },
+      { source: "rest", now: 44 }
+    );
+    expect(upper.ok).toBe(true);
+    expect(mem.get(`users/${uid}/categories/dobi`)?.color).toBe("#AABBCC");
+
+    const spending = await updateCategory(
+      uid,
+      "uncategorized",
+      { countsTowardSpending: false },
+      { source: "rest", now: 45 }
+    );
+    expect(spending.ok).toBe(false);
+    if (!spending.ok) {
+      expect(spending.body.error).toBe(
+        "Cannot change countsTowardSpending on Uncategorized"
+      );
+    }
+    expect(mem.get(`users/${uid}/categories/uncategorized`)?.countsTowardSpending).toBe(
+      true
+    );
   });
 
   it("creates, updates, and deletes rules", async () => {

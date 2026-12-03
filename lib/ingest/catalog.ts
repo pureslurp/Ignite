@@ -11,6 +11,18 @@ import type { Category, ImportRule, ImportRuleAction } from "@/types";
 
 export const DEFAULT_INGEST_CATEGORY_COLOR = "#0ea5e9";
 
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+
+function resolveColor(
+  color: string | undefined,
+  fallback: string
+): { ok: true; color: string } | { ok: false; error: string } {
+  if (color === undefined) return { ok: true, color: fallback };
+  const trimmed = color.trim();
+  if (!HEX_COLOR.test(trimmed)) return { ok: false, error: "color must be #rrggbb" };
+  return { ok: true, color: trimmed };
+}
+
 export type IngestOutcome<T> =
   | { ok: true; status: 200; body: T }
   | { ok: false; status: 400 | 404 | 409; body: Record<string, unknown> };
@@ -191,12 +203,14 @@ export async function createCategory(
       body: { error: "A category with that name already exists" },
     };
   }
+  const color = resolveColor(input.color, DEFAULT_INGEST_CATEGORY_COLOR);
+  if (!color.ok) return { ok: false, status: 400, body: { error: color.error } };
   const sortOrder =
     categories.reduce((max, c) => Math.max(max, c.sortOrder), 0) + 1;
   const category: Category = {
     id: (options.createId ?? (() => crypto.randomUUID()))(),
     name,
-    color: input.color?.trim() || DEFAULT_INGEST_CATEGORY_COLOR,
+    color: color.color,
     sortOrder,
     countsTowardSpending: input.countsTowardSpending !== false,
     createdAt: now,
@@ -249,6 +263,19 @@ export async function updateCategory(
       body: { error: "Cannot rename Uncategorized" },
     };
   }
+  if (
+    id === UNCATEGORIZED_ID &&
+    input.countsTowardSpending !== undefined &&
+    input.countsTowardSpending !== existing.countsTowardSpending
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      body: { error: "Cannot change countsTowardSpending on Uncategorized" },
+    };
+  }
+  const color = resolveColor(input.color, existing.color);
+  if (!color.ok) return { ok: false, status: 400, body: { error: color.error } };
   const name = input.name?.trim() ?? existing.name;
   if (
     categories.some((c) => c.id !== id && normName(c.name) === normName(name))
@@ -262,7 +289,7 @@ export async function updateCategory(
   const after: Category = {
     ...existing,
     name,
-    color: input.color?.trim() ?? existing.color,
+    color: color.color,
     countsTowardSpending:
       input.countsTowardSpending !== undefined
         ? input.countsTowardSpending
