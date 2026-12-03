@@ -5,44 +5,13 @@ import {
   authorizeIngest,
   readIngestEnv,
 } from "@/lib/ingest/auth";
-import { applyIngest, readIngestMonth } from "@/lib/ingest/apply";
-import {
-  INGEST_MAX_BYTES,
-  parseIngestRequest,
-  parseMonth,
-} from "@/lib/ingest/plan";
+import { applyIngest } from "@/lib/ingest/apply";
+import { readLimitedBody } from "@/lib/ingest/http";
+import { listIngestTransactions, parseIngestListParams } from "@/lib/ingest/list";
+import { parseIngestRequest } from "@/lib/ingest/plan";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-async function readLimitedBody(
-  req: NextRequest
-): Promise<{ ok: true; text: string } | { ok: false }> {
-  const declared = Number(req.headers.get("content-length") ?? "0");
-  if (Number.isFinite(declared) && declared > INGEST_MAX_BYTES) {
-    return { ok: false };
-  }
-  const reader = req.body?.getReader();
-  if (!reader) {
-    const text = await req.text();
-    if (Buffer.byteLength(text) > INGEST_MAX_BYTES) return { ok: false };
-    return { ok: true, text };
-  }
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (!value) continue;
-    total += value.byteLength;
-    if (total > INGEST_MAX_BYTES) {
-      await reader.cancel();
-      return { ok: false };
-    }
-    chunks.push(value);
-  }
-  return { ok: true, text: new TextDecoder().decode(Buffer.concat(chunks)) };
-}
 
 export async function GET(req: NextRequest) {
   const auth = authorizeIngest(
@@ -55,19 +24,19 @@ export async function GET(req: NextRequest) {
   if (!allowIngestRequest(`${auth.uid}:month`)) {
     return NextResponse.json({ error: "Too many requests" }, { status: 429 });
   }
-  const month = req.nextUrl.searchParams.get("month") ?? "";
-  if (!parseMonth(month)) {
-    return NextResponse.json(
-      { error: "month must be YYYY-MM" },
-      { status: 400 }
-    );
+  const parsed = parseIngestListParams(req.nextUrl.searchParams);
+  if (!parsed.ok) {
+    return NextResponse.json({ error: parsed.error }, { status: 400 });
   }
   if (!isAdminConfigured()) {
     return NextResponse.json({ error: "Server not configured" }, { status: 503 });
   }
   try {
-    const result = await readIngestMonth(auth.uid, month);
-    return NextResponse.json(result);
+    const result = await listIngestTransactions(auth.uid, parsed.value);
+    if (!result.ok) {
+      return NextResponse.json({ error: result.error }, { status: 400 });
+    }
+    return NextResponse.json(result.value);
   } catch (err) {
     console.error(
       "ingest month read failed",

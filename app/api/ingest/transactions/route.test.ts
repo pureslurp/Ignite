@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { NextRequest } from "next/server";
+import { resetIngestRateLimit } from "@/lib/ingest/auth";
 import { INGEST_MAX_BYTES } from "@/lib/ingest/plan";
 import { GET, POST } from "@/app/api/ingest/transactions/route";
 
@@ -7,6 +8,7 @@ const envKeys = ["INGEST_TOKEN", "INGEST_UID"] as const;
 
 afterEach(() => {
   for (const key of envKeys) delete process.env[key];
+  resetIngestRateLimit();
 });
 
 function post(body: string, headers?: Record<string, string>) {
@@ -59,6 +61,20 @@ describe("POST /api/ingest/transactions", () => {
       )
     );
     expect(badMonth.status).toBe(400);
+
+    const missingRange = await GET(
+      new NextRequest("http://localhost/api/ingest/transactions", {
+        headers: { authorization: "Bearer test-token" },
+      })
+    );
+    expect(missingRange.status).toBe(400);
+
+    const halfRange = await GET(
+      new NextRequest("http://localhost/api/ingest/transactions?from=2026-11-01", {
+        headers: { authorization: "Bearer test-token" },
+      })
+    );
+    expect(halfRange.status).toBe(400);
   });
 
   it("returns 413 when the body is over the limit", async () => {
