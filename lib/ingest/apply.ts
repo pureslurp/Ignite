@@ -1,6 +1,8 @@
 import { getAdminFirestore } from "@/lib/firebase/admin";
 import { shiftIsoDate } from "@/lib/ingest/cutover";
 import { ingestDocId } from "@/lib/ingest/ids";
+import { categoryFromDoc, ruleFromDoc } from "@/lib/ingest/catalog";
+import { listIngestTransactions, parseIngestListQuery } from "@/lib/ingest/list";
 import { detroitToday } from "@/lib/analytics/months";
 import { isSummaryRange, summaryFromTransactions } from "@/lib/analytics/summary";
 import {
@@ -8,7 +10,6 @@ import {
   normalizeIngestSource,
   parseMonth,
   planIngest,
-  summarizeIngestMonth,
   type IngestRequest,
   type IngestResult,
 } from "@/lib/ingest/plan";
@@ -61,32 +62,13 @@ export async function applyIngest(
     user.collection("settings").doc("default").get(),
   ]);
 
-  const categories: Category[] = catSnap.docs.map((d) => {
-    const data = d.data();
-    return {
-      id: d.id,
-      name: String(data.name ?? ""),
-      color: String(data.color ?? "#888"),
-      sortOrder: Number(data.sortOrder ?? 0),
-      countsTowardSpending: data.countsTowardSpending !== false,
-      createdAt: Number(data.createdAt ?? 0),
-      updatedAt: Number(data.updatedAt ?? 0),
-    };
-  });
+  const categories: Category[] = catSnap.docs.map((d) =>
+    categoryFromDoc(d.id, d.data() as Record<string, unknown>)
+  );
 
-  const rules: ImportRule[] = ruleSnap.docs.map((d) => {
-    const data = d.data();
-    return {
-      id: d.id,
-      priority: Number(data.priority ?? 0),
-      pattern: String(data.pattern ?? ""),
-      matchType: (data.matchType as ImportRule["matchType"]) ?? "contains",
-      ...(data.matchAmount != null ? { matchAmount: Number(data.matchAmount) } : {}),
-      action: data.action as ImportRule["action"],
-      createdAt: Number(data.createdAt ?? 0),
-      updatedAt: Number(data.updatedAt ?? 0),
-    };
-  });
+  const rules: ImportRule[] = ruleSnap.docs.map((d) =>
+    ruleFromDoc(d.id, d.data() as Record<string, unknown>)
+  );
 
   const settings = settingsSnap.data();
   const issuerMap =
@@ -177,36 +159,11 @@ export async function applyIngest(
 
 /** Ids, categories, and spending totals for one calendar month. */
 export async function readIngestMonth(uid: string, month: string) {
-  const bounds = parseMonth(month);
-  if (!bounds) {
+  const parsed = parseIngestListQuery({ month });
+  if (!parsed.ok) {
     throw new Error("month must be YYYY-MM");
   }
-  const db = getAdminFirestore();
-  const user = db.collection("users").doc(uid);
-  const [txSnap, catSnap] = await Promise.all([
-    user
-      .collection("transactions")
-      .where("date", ">=", bounds.start)
-      .where("date", "<=", bounds.end)
-      .get(),
-    user.collection("categories").get(),
-  ]);
-  const categories: Category[] = catSnap.docs.map((d) => {
-    const data = d.data();
-    return {
-      id: d.id,
-      name: String(data.name ?? ""),
-      color: String(data.color ?? "#888"),
-      sortOrder: Number(data.sortOrder ?? 0),
-      countsTowardSpending: data.countsTowardSpending !== false,
-      createdAt: Number(data.createdAt ?? 0),
-      updatedAt: Number(data.updatedAt ?? 0),
-    };
-  });
-  const transactions = txSnap.docs.map((d) =>
-    txFromDoc(d.id, d.data() as Record<string, unknown>)
-  );
-  return summarizeIngestMonth(bounds.start.slice(0, 7), transactions, categories);
+  return listIngestTransactions(uid, parsed.value);
 }
 
 /** Typical-vs-total rollup for an inclusive YYYY-MM range. */
@@ -234,18 +191,9 @@ export async function readIngestSummary(
       .get(),
     user.collection("categories").get(),
   ]);
-  const categories: Category[] = catSnap.docs.map((d) => {
-    const data = d.data();
-    return {
-      id: d.id,
-      name: String(data.name ?? ""),
-      color: String(data.color ?? "#888"),
-      sortOrder: Number(data.sortOrder ?? 0),
-      countsTowardSpending: data.countsTowardSpending !== false,
-      createdAt: Number(data.createdAt ?? 0),
-      updatedAt: Number(data.updatedAt ?? 0),
-    };
-  });
+  const categories: Category[] = catSnap.docs.map((d) =>
+    categoryFromDoc(d.id, d.data() as Record<string, unknown>)
+  );
   const transactions = txSnap.docs.map((d) =>
     txFromDoc(d.id, d.data() as Record<string, unknown>)
   );

@@ -720,6 +720,44 @@ export interface IngestMonthRow {
   needsReview: boolean;
   oneOff: boolean;
   categorySource: CategorySource | null;
+  notes: string | null;
+  pending: boolean;
+  userEdited: boolean;
+  reimbursable: boolean;
+  exclusionReason: ExclusionReason;
+  countsTowardSpending: boolean;
+}
+
+export function toIngestMonthRow(
+  t: Transaction,
+  categories: Category[]
+): IngestMonthRow {
+  const category =
+    !t.categoryId || t.categoryId === UNCATEGORIZED_ID
+      ? "Uncategorized"
+      : (categories.find((c) => c.id === t.categoryId)?.name ?? "Uncategorized");
+  const notes = t.notes?.trim() ? t.notes.trim() : null;
+  return {
+    id: t.id,
+    externalId: t.externalId ?? null,
+    date: t.date,
+    amount: t.amount,
+    categoryId: t.categoryId,
+    category,
+    spending: spendingAmountForTransaction(t),
+    description: t.description,
+    merchant: t.merchant ?? null,
+    account: t.accountLabel || t.account || null,
+    needsReview: t.needsReview === true,
+    oneOff: t.oneOff === true,
+    categorySource: t.categorySource ?? null,
+    notes,
+    pending: t.pending === true,
+    userEdited: t.userEdited === true,
+    reimbursable: t.reimbursable === true,
+    exclusionReason: t.exclusionReason ?? null,
+    countsTowardSpending: t.countsTowardSpending !== false,
+  };
 }
 
 export function summarizeIngestMonth(
@@ -734,30 +772,12 @@ export function summarizeIngestMonth(
   const byCategory: Record<string, number> = {};
   let spending = 0;
   const rows: IngestMonthRow[] = transactions.map((t) => {
-    const category =
-      !t.categoryId || t.categoryId === UNCATEGORIZED_ID
-        ? "Uncategorized"
-        : (categories.find((c) => c.id === t.categoryId)?.name ?? "Uncategorized");
-    const amount = spendingAmountForTransaction(t);
-    if (amount !== 0) {
-      byCategory[category] = roundMoney((byCategory[category] ?? 0) + amount);
-      spending = roundMoney(spending + amount);
+    const row = toIngestMonthRow(t, categories);
+    if (row.spending !== 0) {
+      byCategory[row.category] = roundMoney((byCategory[row.category] ?? 0) + row.spending);
+      spending = roundMoney(spending + row.spending);
     }
-    return {
-      id: t.id,
-      externalId: t.externalId ?? null,
-      date: t.date,
-      amount: t.amount,
-      categoryId: t.categoryId,
-      category,
-      spending: amount,
-      description: t.description,
-      merchant: t.merchant ?? null,
-      account: t.accountLabel || t.account || null,
-      needsReview: t.needsReview === true,
-      oneOff: t.oneOff === true,
-      categorySource: t.categorySource ?? null,
-    };
+    return row;
   });
   return { month, transactions: rows, totals: { byCategory, spending } };
 }
