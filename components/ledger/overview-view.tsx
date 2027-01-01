@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import { Loader2Icon } from "lucide-react";
 import { useCategories, useTransactions } from "@/hooks/use-live-data";
@@ -19,7 +19,12 @@ import { displayCategoryColor } from "@/lib/analytics/colors";
 import { findLikelyDuplicates } from "@/lib/analytics/duplicates";
 import { transactionHref } from "@/lib/analytics/drill";
 import { formatMoney } from "@/lib/analytics/format";
-import { localToday, monthParts, partialCutoff } from "@/lib/analytics/months";
+import {
+  localToday,
+  monthParts,
+  overviewDefaultMonth,
+  partialCutoff,
+} from "@/lib/analytics/months";
 import { UNCATEGORIZED_ID } from "@/lib/constants";
 import { cn } from "@/lib/utils";
 import {
@@ -42,11 +47,25 @@ export function OverviewView() {
   const transactions = useTransactions();
   const categories = useCategories();
   const today = localToday();
-  const [month, setMonth] = useState(today.slice(0, 7));
+  const currentMonth = today.slice(0, 7);
+  const [openedMonth, setOpenedMonth] = useState<string | null>(null);
+  const [pickedMonth, setPickedMonth] = useState<string | null>(null);
+  const month = pickedMonth ?? openedMonth ?? currentMonth;
   const [hideOneOffs, toggleHide] = useHideOneOffs();
   const [expanded, setExpanded] = useState(false);
   const [hoveredCategory, setHoveredCategory] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+
+  useEffect(() => {
+    if (openedMonth != null || transactions === undefined) return;
+    setOpenedMonth(
+      overviewDefaultMonth(
+        currentMonth,
+        // Every stored row counts, including excluded charges.
+        transactions.map((transaction) => transaction.date)
+      )
+    );
+  }, [openedMonth, transactions, currentMonth]);
 
   const charges = useMemo(() => {
     if (!transactions || !categories) return undefined;
@@ -75,14 +94,14 @@ export function OverviewView() {
   );
 
   const months = useMemo(() => {
-    const set = new Set<string>([today.slice(0, 7)]);
+    const set = new Set<string>([currentMonth, month]);
     for (const [key, rows] of indexed?.byMonth ?? []) {
       if (rows.some((charge) => charge.amount !== 0 || charge.needsReview)) {
         set.add(key);
       }
     }
     return [...set].sort();
-  }, [indexed, today]);
+  }, [indexed, currentMonth, month]);
 
   const parts = monthParts(month);
   const comparison = useMemo(
@@ -145,7 +164,7 @@ export function OverviewView() {
       .slice(0, 8);
   }, [monthCharges, throughDay, hideOneOffs]);
 
-  if (!charges || !comparison) {
+  if (!charges || !comparison || openedMonth == null) {
     return (
       <p className="text-sm text-[#7A7266]">Loading your ledger…</p>
     );
@@ -187,7 +206,7 @@ export function OverviewView() {
             value={month}
             onChange={(next) => {
               startTransition(() => {
-                setMonth(next);
+                setPickedMonth(next);
                 setExpanded(false);
               });
             }}

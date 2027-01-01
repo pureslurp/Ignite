@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   detroitToday,
+  overviewDefaultMonth,
   resolveSummaryToday,
 } from "@/lib/analytics/months";
 
@@ -23,5 +24,39 @@ describe("summary today", () => {
     });
     expect(resolveSummaryToday("2026-11-31", now).ok).toBe(false);
     expect(resolveSummaryToday("11/28/2026", now).ok).toBe(false);
+  });
+});
+
+describe("overview default month", () => {
+  it("stays on the current month when that month has any stored row", () => {
+    expect(
+      overviewDefaultMonth("2027-01", ["2027-01-01", "2026-12-18"])
+    ).toBe("2027-01");
+  });
+
+  it("opens on the previous month when the current month has no rows", () => {
+    expect(overviewDefaultMonth("2027-01", ["2026-12-04", "2026-12-31"])).toBe(
+      "2026-12"
+    );
+  });
+
+  it("treats any stored date in a month as a row, including excluded charges", () => {
+    expect(overviewDefaultMonth("2027-01", ["2026-12-09"])).toBe("2026-12");
+  });
+
+  it("keeps walking back when the previous month is also empty", () => {
+    expect(
+      overviewDefaultMonth("2027-01", ["2026-11-28", "2026-09-03"])
+    ).toBe("2026-11");
+  });
+
+  it("stays on the current month when no stored month has rows", () => {
+    expect(overviewDefaultMonth("2027-01", [])).toBe("2027-01");
+  });
+
+  it("ignores future months and malformed dates", () => {
+    expect(
+      overviewDefaultMonth("2027-01", ["2027-02-01", "not-a-date", "2026-13-01"])
+    ).toBe("2027-01");
   });
 });
