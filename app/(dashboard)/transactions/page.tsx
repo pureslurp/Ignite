@@ -639,6 +639,7 @@ function TransactionsPageContent() {
   /** When creating a rule, also require the same dollar amount as this transaction. */
   const [excludeRuleRequireAmount, setExcludeRuleRequireAmount] =
     useState(false);
+  const [excludeNoteDraft, setExcludeNoteDraft] = useState("");
   const [excludeSubmitting, setExcludeSubmitting] = useState(false);
 
   const [categoryDialogOpen, setCategoryDialogOpen] = useState(false);
@@ -911,12 +912,14 @@ function TransactionsPageContent() {
     setCustomMatchType("contains");
     setApplyRuleToExisting(false);
     setExcludeRuleRequireAmount(false);
+    setExcludeNoteDraft(t.notes ?? "");
     setExcludeDialogOpen(true);
   }
 
   function closeExcludeDialog() {
     setExcludeDialogOpen(false);
     setPendingExclude(null);
+    setExcludeNoteDraft("");
   }
 
   async function confirmExcludeFromDialog() {
@@ -956,13 +959,16 @@ function TransactionsPageContent() {
         await upsertImportRule(user.uid, newRule);
       }
 
+      const latest = transactions?.find((x) => x.id === t.id) ?? t;
+      const trimmedNote = excludeNoteDraft.trim();
       await upsertTransaction(
         user.uid,
-        withUserEdit(stripSplitFromTransaction(t), {
+        withUserEdit(stripSplitFromTransaction(latest), {
           countsTowardSpending: false,
           exclusionReason: "user_excluded",
           reimbursable: false,
           needsReview: false,
+          notes: trimmedNote || undefined,
         })
       );
 
@@ -2125,7 +2131,10 @@ function TransactionsPageContent() {
         open={excludeDialogOpen}
         onOpenChange={(open) => {
           setExcludeDialogOpen(open);
-          if (!open) setPendingExclude(null);
+          if (!open) {
+            setPendingExclude(null);
+            setExcludeNoteDraft("");
+          }
         }}
       >
         <DialogContent
@@ -2152,6 +2161,19 @@ function TransactionsPageContent() {
                 </span>
               </p>
             )}
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="exclude-notes">Note (optional)</Label>
+            <Textarea
+              id="exclude-notes"
+              value={excludeNoteDraft}
+              onChange={(e) => setExcludeNoteDraft(e.target.value)}
+              placeholder="Add a note…"
+              rows={3}
+              disabled={excludeSubmitting}
+              className="min-h-[80px] resize-y"
+            />
           </div>
 
           <div className="space-y-3">
