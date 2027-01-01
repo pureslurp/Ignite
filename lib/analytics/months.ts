@@ -61,6 +61,30 @@ export function shiftMonth(month: string, delta: number): string {
   return `${y}-${m}`;
 }
 
+/**
+ * Month Overview should open on. Stay on the current month when it has any
+ * stored row. Otherwise walk back to the most recent earlier month that does.
+ * Future months and empty history leave the current month in place.
+ */
+export function overviewDefaultMonth(
+  currentMonth: string,
+  dates: Iterable<string>
+): string {
+  if (!isYearMonth(currentMonth)) return currentMonth;
+  const monthsWithRows = new Set<string>();
+  for (const date of dates) {
+    const month = date.slice(0, 7);
+    if (isYearMonth(month)) monthsWithRows.add(month);
+  }
+  if (monthsWithRows.has(currentMonth)) return currentMonth;
+  let cursor = currentMonth;
+  for (let i = 0; i < 240; i++) {
+    cursor = shiftMonth(cursor, -1);
+    if (monthsWithRows.has(cursor)) return cursor;
+  }
+  return currentMonth;
+}
+
 export function monthsInRange(from: string, to: string): string[] {
   if (!isYearMonth(from) || !isYearMonth(to) || from > to) return [];
   const out: string[] = [];
