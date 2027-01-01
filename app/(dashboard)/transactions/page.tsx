@@ -35,6 +35,10 @@ import {
   mergeTransactionTableColumns,
 } from "@/lib/transaction-table-columns";
 import { escapeRegexChars, importRuleMatchesTransaction } from "@/lib/csv/parse";
+import {
+  compareTransactionSource,
+  transactionSourceDisplay,
+} from "@/lib/transaction-source";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -160,7 +164,15 @@ function nextImportRulePriority(rules: ImportRule[] | undefined): number {
   return list.length ? Math.max(...list.map((r) => r.priority)) + 1 : 0;
 }
 
-type SortKey = "date" | "description" | "category" | "amount";
+type SortKey = "date" | "description" | "source" | "category" | "amount";
+
+const SORT_KEY_LABELS: Record<SortKey, string> = {
+  date: "Date",
+  description: "Description",
+  source: "Source",
+  category: "Category",
+  amount: "Amount",
+};
 
 function withUserEdit(
   t: Transaction,
@@ -493,6 +505,9 @@ function compareForSort(
         sensitivity: "base",
       });
       break;
+    case "source":
+      cmp = compareTransactionSource(a, b);
+      break;
     case "category":
       cmp = categoryLabel(a, catMap).localeCompare(
         categoryLabel(b, catMap),
@@ -624,6 +639,7 @@ function TransactionsPageContent() {
   /** When creating a rule, also require the same dollar amount as this transaction. */
   const [excludeRuleRequireAmount, setExcludeRuleRequireAmount] =
     useState(false);
+  const [excludeNoteDraft, setExcludeNoteDraft] = useState("");
   const [excludeSubmitting, setExcludeSubmitting] = useState(false);
 
   const [categoryDialogOpen, setCategoryDialogOpen] = useState(false);
@@ -896,12 +912,14 @@ function TransactionsPageContent() {
     setCustomMatchType("contains");
     setApplyRuleToExisting(false);
     setExcludeRuleRequireAmount(false);
+    setExcludeNoteDraft(t.notes ?? "");
     setExcludeDialogOpen(true);
   }
 
   function closeExcludeDialog() {
     setExcludeDialogOpen(false);
     setPendingExclude(null);
+    setExcludeNoteDraft("");
   }
 
   async function confirmExcludeFromDialog() {
@@ -941,13 +959,16 @@ function TransactionsPageContent() {
         await upsertImportRule(user.uid, newRule);
       }
 
+      const latest = transactions?.find((x) => x.id === t.id) ?? t;
+      const trimmedNote = excludeNoteDraft.trim();
       await upsertTransaction(
         user.uid,
-        withUserEdit(stripSplitFromTransaction(t), {
+        withUserEdit(stripSplitFromTransaction(latest), {
           countsTowardSpending: false,
           exclusionReason: "user_excluded",
           reimbursable: false,
           needsReview: false,
+          notes: trimmedNote || undefined,
         })
       );
 
@@ -1555,6 +1576,65 @@ function TransactionsPageContent() {
             Clear column filters
           </Button>
         )}
+        <div className="flex items-end gap-2 md:hidden">
+          <div className="space-y-1.5">
+            <Label
+              htmlFor="tx-sort-key"
+              className="text-muted-foreground text-xs"
+            >
+              Sort
+            </Label>
+            <Select
+              value={sortKey}
+              onValueChange={(v) => {
+                if (!v) return;
+                const key = v as SortKey;
+                if (key === sortKey) return;
+                setSortKey(key);
+                setSortDir(key === "date" || key === "amount" ? "desc" : "asc");
+              }}
+            >
+              <SelectTrigger
+                id="tx-sort-key"
+                className="w-[10.5rem]"
+                aria-label="Sort transactions"
+              >
+                <SelectValue>
+                  {(val: string | null) =>
+                    val && val in SORT_KEY_LABELS
+                      ? SORT_KEY_LABELS[val as SortKey]
+                      : "Date"
+                  }
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                {(Object.keys(SORT_KEY_LABELS) as SortKey[]).map((key) => (
+                  <SelectItem key={key} value={key}>
+                    {SORT_KEY_LABELS[key]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            className="shrink-0"
+            onClick={() =>
+              setSortDir((d) => (d === "asc" ? "desc" : "asc"))
+            }
+            aria-label={
+              sortDir === "asc" ? "Sort descending" : "Sort ascending"
+            }
+          >
+            {sortDir === "asc" ? (
+              <ArrowUp className="size-4" aria-hidden />
+            ) : (
+              <ArrowDown className="size-4" aria-hidden />
+            )}
+            {sortDir === "asc" ? "Asc" : "Desc"}
+          </Button>
+        </div>
         <div className="flex items-end sm:ml-auto">
           <DropdownMenu>
             <DropdownMenuTrigger
@@ -1673,20 +1753,12 @@ function TransactionsPageContent() {
                               <TransactionFlags t={t} />
                             </button>
                           )}
-                          {txColumns.source && (
-                            <p
-                              className="text-muted-foreground text-[11px] leading-snug break-all"
-                              title={
-                                t.accountLabel?.trim() ||
-                                t.originalCsvName?.trim() ||
-                                undefined
-                              }
-                            >
-                              {t.accountLabel?.trim() ||
-                                t.originalCsvName?.trim() ||
-                                "—"}
-                            </p>
-                          )}
+                          <p
+                            className="text-muted-foreground text-[11px] leading-snug break-all"
+                            title={transactionSourceDisplay(t)}
+                          >
+                            {transactionSourceDisplay(t)}
+                          </p>
                         </div>
                       </div>
                       {txColumns.category && (
@@ -1824,9 +1896,14 @@ function TransactionsPageContent() {
                       />
                     )}
                     {txColumns.source && (
-                      <TableHead className="max-w-[12rem] min-w-[7rem] text-muted-foreground">
-                        <span className="text-xs font-medium">Source</span>
-                      </TableHead>
+                      <SortableHead
+                        label="Source"
+                        columnKey="source"
+                        sortKey={sortKey}
+                        sortDir={sortDir}
+                        onSort={handleSortClick}
+                        className="max-w-[12rem] min-w-[7rem]"
+                      />
                     )}
                     {txColumns.category && (
                       <SortableHead
@@ -1927,15 +2004,9 @@ function TransactionsPageContent() {
                           <TableCell className="max-w-[12rem] align-top text-xs text-muted-foreground">
                             <span
                               className="line-clamp-2 break-all"
-                              title={
-                                t.accountLabel?.trim() ||
-                                t.originalCsvName?.trim() ||
-                                "Manual or unknown"
-                              }
+                              title={transactionSourceDisplay(t)}
                             >
-                              {t.accountLabel?.trim() ||
-                                t.originalCsvName?.trim() ||
-                                "—"}
+                              {transactionSourceDisplay(t)}
                             </span>
                           </TableCell>
                         )}
@@ -2060,7 +2131,10 @@ function TransactionsPageContent() {
         open={excludeDialogOpen}
         onOpenChange={(open) => {
           setExcludeDialogOpen(open);
-          if (!open) setPendingExclude(null);
+          if (!open) {
+            setPendingExclude(null);
+            setExcludeNoteDraft("");
+          }
         }}
       >
         <DialogContent
@@ -2087,6 +2161,19 @@ function TransactionsPageContent() {
                 </span>
               </p>
             )}
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="exclude-notes">Note (optional)</Label>
+            <Textarea
+              id="exclude-notes"
+              value={excludeNoteDraft}
+              onChange={(e) => setExcludeNoteDraft(e.target.value)}
+              placeholder="Add a note…"
+              rows={3}
+              disabled={excludeSubmitting}
+              className="min-h-[80px] resize-y"
+            />
           </div>
 
           <div className="space-y-3">
