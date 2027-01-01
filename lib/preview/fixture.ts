@@ -44,6 +44,7 @@ interface Seed {
   merchant: string;
   categoryId: string;
   account?: string;
+  originalCsvName?: string;
   oneOff?: boolean;
   needsReview?: boolean;
   counts?: boolean;
@@ -52,6 +53,7 @@ interface Seed {
 
 function transaction(seed: Seed): Transaction {
   const counts = seed.counts !== false;
+  const account = seed.account ?? "Harbor Checking";
   return {
     id: seed.id,
     date: seed.date,
@@ -59,8 +61,10 @@ function transaction(seed: Seed): Transaction {
     description: seed.merchant,
     merchant: seed.merchant,
     categoryId: seed.categoryId,
-    account: seed.account ?? "Harbor Checking",
-    accountLabel: seed.account ?? "Harbor Checking",
+    account,
+    ...(seed.originalCsvName
+      ? { originalCsvName: seed.originalCsvName }
+      : { accountLabel: account }),
     countsTowardSpending: counts,
     exclusionReason: counts ? null : "user_excluded",
     notes: seed.notes,
@@ -76,7 +80,7 @@ function transaction(seed: Seed): Transaction {
 
 const seeds: Seed[] = [
   { id: "sep-mortgage", date: "2026-09-01", amount: 1284.16, merchant: "Northwind Mortgage", categoryId: "mortgage", account: "North Card" },
-  { id: "sep-market-1", date: "2026-09-03", amount: 86.22, merchant: "Harbor Market", categoryId: "groceries" },
+  { id: "sep-market-1", date: "2026-09-03", amount: 86.22, merchant: "Harbor Market", categoryId: "groceries", account: "Chase5515" },
   { id: "sep-market-2", date: "2026-09-04", amount: 54.1, merchant: "Harbor Market", categoryId: "groceries" },
   { id: "sep-diner", date: "2026-09-06", amount: 42.18, merchant: "Lantern Diner", categoryId: "dining" },
   { id: "sep-stream", date: "2026-09-08", amount: 15.99, merchant: "StreamBox", categoryId: "entertainment", account: "North Card" },
@@ -128,7 +132,8 @@ const seeds: Seed[] = [
   { id: "nov-loan", date: "2026-11-22", amount: 410, merchant: "Atlas Loan", categoryId: "vehicles" },
   { id: "nov-cafe", date: "2026-11-24", amount: 92.4, merchant: "Bramble Cafe", categoryId: "dining" },
   { id: "nov-shop", date: "2026-11-26", amount: 64, merchant: "Trail Outfitters", categoryId: "shopping", account: "North Card" },
-  { id: "nov-app", date: "2026-11-27", amount: 6.99, merchant: "Pocket Tools", categoryId: "apps", account: "North Card" },
+  { id: "nov-app", date: "2026-11-27", amount: 6.99, merchant: "Pocket Tools", categoryId: "apps", account: "AppleCard" },
+  { id: "nov-csv", date: "2026-11-28", amount: 22.4, merchant: "Corner Market", categoryId: "groceries", account: "", originalCsvName: "Chase1057_Activity.csv" },
   { id: "nov-diner-3", date: "2026-11-29", amount: 38.5, merchant: "Lantern Diner", categoryId: "dining" },
   { id: "ly-grocer", date: "2025-11-08", amount: 420, merchant: "Linden Grocer", categoryId: "groceries" },
   { id: "ly-heat", date: "2025-11-12", amount: 180, merchant: "Linden Heat", categoryId: "bills" },
