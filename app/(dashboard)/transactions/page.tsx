@@ -9,12 +9,17 @@ import {
   useRef,
   useState,
 } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
+import { chargeFromTransaction } from "@/lib/analytics/charges";
+import { displayCategoryColor } from "@/lib/analytics/colors";
+import { fullMonthFromDateRange } from "@/lib/analytics/category-trend";
 import { drillBounds, parseTransactionDrill } from "@/lib/analytics/drill";
 import { formatMoney } from "@/lib/analytics/format";
-import { monthParts } from "@/lib/analytics/months";
+import { localToday, monthParts, parseYearMonth } from "@/lib/analytics/months";
+import { CategoryMonthTrend } from "@/components/ledger/category-trend";
 import { Eyebrow, PageTitle } from "@/components/ledger/chrome";
+import { useHideOneOffs } from "@/components/ledger/use-hide-one-offs";
 import { useAuth } from "@/components/providers/auth-provider";
 import {
   useTransactions,
@@ -588,7 +593,10 @@ const ruleDialogSelectTriggerClass =
 
 function TransactionsPageContent() {
   const searchParams = useSearchParams();
+  const router = useRouter();
   const { user } = useAuth();
+  const [hideOneOffs] = useHideOneOffs();
+  const today = localToday();
   const transactions = useTransactions();
   const categories = useCategories();
   const importRules = useImportRules();
@@ -1321,6 +1329,39 @@ function TransactionsPageContent() {
     (sum, row) => sum + spendingAmountForTransaction(row),
     0
   );
+  const trendMonth = fullMonthFromDateRange(filterDateFrom, filterDateTo);
+  const showCategoryTrend =
+    filterCategoryId !== "all" && trendMonth != null && Boolean(transactions && categories);
+  const trendCharges = useMemo(() => {
+    if (!transactions || !categories) return [];
+    return transactions.map((transaction) =>
+      chargeFromTransaction(transaction, categories)
+    );
+  }, [transactions, categories]);
+  const trendCategoryName =
+    filterCategoryId === "none"
+      ? "Uncategorized"
+      : (catMap.get(filterCategoryId)?.name ?? "Category");
+  const trendCategoryColor = displayCategoryColor(
+    filterCategoryId === "none"
+      ? (catMap.get(UNCATEGORIZED_ID)?.color ?? "#94a3b8")
+      : catMap.get(filterCategoryId)?.color
+  );
+
+  function showCategoryMonth(nextMonth: string) {
+    const bounds = parseYearMonth(nextMonth);
+    if (bounds) {
+      setFilterDateFrom(bounds.start);
+      setFilterDateTo(bounds.end);
+    }
+    const params = new URLSearchParams(searchParams.toString());
+    params.set("month", nextMonth);
+    params.delete("from");
+    params.delete("to");
+    params.set("category", filterCategoryId);
+    router.push(`/transactions?${params.toString()}`);
+  }
+
   const titleEmphasis = filterNeedsReview
     ? "To review"
     : filterDateFrom && filterDateFrom.slice(0, 7) === filterDateTo.slice(0, 7)
@@ -1457,6 +1498,19 @@ function TransactionsPageContent() {
           )}
         </div>
       </div>
+
+      {showCategoryTrend && trendMonth ? (
+        <CategoryMonthTrend
+          charges={trendCharges}
+          categoryId={filterCategoryId}
+          categoryName={trendCategoryName}
+          color={trendCategoryColor}
+          month={trendMonth}
+          today={today}
+          hideOneOffs={hideOneOffs}
+          onSelectMonth={showCategoryMonth}
+        />
+      ) : null}
 
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
         <div className="space-y-1.5">
